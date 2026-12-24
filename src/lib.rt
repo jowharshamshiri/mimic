@@ -1,8 +1,8 @@
 // Copyright 2026 The mimic contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! MIME types, such as `text/html; charset=utf-8`: reading, changing and writing them, as the WHATWG MIME Sniffing
-//! Standard says.
+//! MIME types, such as `text/html; charset=utf-8`: reading, changing and writing them, by the WHATWG MIME Sniffing
+//! Standard.
 //!
 //! Every function but `MimeError`'s `Display` ends, never panics and stays in bounds, whatever it is given. What
 //! `MimeType::to_bytes` writes, `MimeType::parse` reads back as an equal value.
