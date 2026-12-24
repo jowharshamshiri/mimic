@@ -1,0 +1,29 @@
+-- Copyright 2026 The mimic contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the contracts say of a `MimeType` and of the iterator over its parameters.
+
+pub from Rattle.core.specs.Traits.Iterator use Lifted
+pub from Rattle.core.specs.Traits.Iterator.Ending use endless
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Traits.Iterator.Ending use Remaining
+from Rattle.mimic.specs.Mime use Parts
+from Rattle.mimic.types use error-MimeError, mime-MimeType, mime-Parameters
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some, length, ℕ, ⊤, ◌<◌
+
+abbrev pub parts : Result mime-MimeType error-MimeError → Parts
+parts (Err error) = Err error
+parts (Ok it) = Ok (it.essence, it.parameters)
+
+abbrev pub Leaves_fewer : {A : Type 0} → (before : ℕ) → Option A → (after : ℕ) → Type 0
+Leaves_fewer _ None _ = ⊤
+Leaves_fewer before (Some _) after = after < before
+
+abbrev pub Gives_parameter : {A : Type 0} → mime-Parameters → Option A → mime-Parameters → Type 0
+Gives_parameter before it after = Leaves_fewer (length before.left.now) it (length after.left.now)
+
+abbrev pub parameters_left {ℓ} : {A : Type 0} → Remaining (Lifted {ℓ} (Gives_parameter {A = A}))
+parameters_left = record {
+  at_most = λ it. length it.left.now;
+  shrinks = λ before x after step _. let it = step.lower in grind auto;
+}

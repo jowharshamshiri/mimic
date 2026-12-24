@@ -1,0 +1,210 @@
+// Copyright 2026 The mimic contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The MIME type and its parts.
+
+use crate::error::MimeError;
+use crate::parse;
+use crate::token::{is_value, lowercase, until};
+use crate::write::write_parameters;
+use std::string::String;
+use std::vec::Vec;
+
+/// How many parameters a MIME type has at most. `MimeType::parse` skips those after them.
+pub const MAX_PARAMETERS: usize = 1000;
+
+/// A type, a subtype, and parameters in order.
+///
+/// The type, the subtype and the parameters' names are HTTP tokens in lowercase, and no two parameters have the same name.
+#[derive(Clone, Debug, PartialEq, Eq, Drop)]
+pub struct MimeType {
+    /// The type, a slash and the subtype.
+    essence: String,
+    parameters: Vec<(String, Vec<u8>)>,
+    ghost is_essence: { specs.IsEssence essence },
+    ghost are_parameters: { specs.AreParameters parameters },
+}
+
+impl MimeType {
+    /// The MIME type `kind/subtype`, without parameters.
+    pub fn new(kind: &str, subtype: &str) -> Result<MimeType, MimeError> {
+        let Some(mut essence) = lowercase(kind.as_bytes()) else { return Err(MimeError::InvalidType) };
+        let Some(subtype) = lowercase(subtype.as_bytes()) else { return Err(MimeError::InvalidSubtype) };
+        essence.push('/');
+        essence.push_str(subtype.as_str());
+        Ok(MimeType { essence, parameters: Vec::new() })
+    }
+
+    /// Reads a MIME type, such as a `Content-Type` header's value, with whitespace around it or without.
+    ///
+    /// It fails only for a wrong type or subtype. A parameter that is wrong is skipped, and so is one whose name came
+    /// before, and all after the first `MAX_PARAMETERS`.
+    pub fn parse(value: &[u8]) -> Result<MimeType, MimeError>
+        ensures { specs.parts result ≡ specs.parsed value.now }
+    {
+        let (essence, parameters) = parse::parse(value)?;
+        Ok(MimeType { essence, parameters })
+    }
+
+    /// The type, in lowercase: `text` of `text/html`.
+    pub fn kind(&self) -> &str {
+        &self.essence.as_str()[..until(self.essence.as_bytes(), b'/', b'/')]
+    }
+
+    /// The subtype, in lowercase: `html` of `text/html`.
+    pub fn subtype(&self) -> &str {
+        &self.essence.as_str()[until(self.essence.as_bytes(), b'/', b'/') + 1..]
+    }
+
+    /// The type and the subtype, in lowercase: `text/html`.
+    pub fn essence(&self) -> &str
+        ensures { result.now ≡ self.now.essence }
+    {
+        self.essence.as_str()
+    }
+
+    /// The value of the parameter `name`, which may be in any ASCII case.
+    pub fn parameter(&self, name: &str) -> Option<&[u8]> {
+        let name = lowercase(name.as_bytes())?;
+        let at = find(&self.parameters, name.as_str())?;
+        Some(self.parameters[at].1.as_slice())
+    }
+
+    /// The parameters' names, in lowercase, and values, in order.
+    pub fn parameters(&self) -> Parameters<'_>
+        ensures ends { length result.left.now < specs.endless }
+    {
+        Parameters { left: self.parameters.as_slice() }
+    }
+
+    /// Gives the parameter `name` this value: where it stands, or as the last one if there is none of that name.
+    ///
+    /// If it fails, nothing has changed.
+    pub fn set_parameter(&mut self, name: &str, value: &[u8]) -> Result<(), MimeError> {
+        let Some(name) = lowercase(name.as_bytes()) else { return Err(MimeError::InvalidParameterName) };
+        if !is_value(value) {
+            return Err(MimeError::InvalidParameterValue);
+        }
+        let mut copy = Vec::new();
+        copy.extend_from_bytes(value);
+        match find(&self.parameters, name.as_str()) {
+            Some(at) => self.parameters[at].1 = copy,
+            None => {
+                if self.parameters.len() >= MAX_PARAMETERS {
+                    return Err(MimeError::TooManyParameters);
+                }
+                self.parameters.push((name, copy));
+            }
+        }
+        Ok(())
+    }
+
+    /// Removes the parameter `name`, which may be in any ASCII case, if there is one.
+    pub fn remove_parameter(&mut self, name: &str) {
+        let Some(name) = lowercase(name.as_bytes()) else { return };
+        if let Some(at) = find(&self.parameters, name.as_str()) {
+            self.parameters.remove(at);
+        }
+    }
+
+    /// Whether it is a JSON MIME type: `application/json`, `text/json`, or a subtype that ends in `+json`.
+    pub fn is_json(&self) -> bool {
+        let essence = self.essence();
+        essence.ends_with("+json") || essence == "application/json" || essence == "text/json"
+    }
+
+    /// Whether it is an XML MIME type: `application/xml`, `text/xml`, or a subtype that ends in `+xml`.
+    pub fn is_xml(&self) -> bool {
+        let essence = self.essence();
+        essence.ends_with("+xml") || essence == "application/xml" || essence == "text/xml"
+    }
+
+    /// Whether it is `text/html`.
+    pub fn is_html(&self) -> bool {
+        self.essence() == "text/html"
+    }
+
+    /// Whether it is a JavaScript MIME type: `text/javascript`, or one of the 15 older names of it.
+    pub fn is_javascript(&self) -> bool {
+        let essence = self.essence();
+        for name in JAVASCRIPT {
+            if essence == name {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Writes it as a `Content-Type` header has it. `parse` reads an equal value back.
+    pub fn to_bytes(&self) -> Vec<u8>
+        ensures { specs.parsed result ≡ Ok (self.now.essence, self.now.parameters) }
+    {
+        let mut out = Vec::new();
+        out.extend_from_bytes(self.essence.as_bytes());
+        write_parameters(self.parameters.as_slice(), &mut out);
+        out
+    }
+}
+
+/// The JavaScript MIME types, by the MIME Sniffing Standard's section 4.6.
+const JAVASCRIPT: [&str; 16] = [
+    "application/ecmascript",
+    "application/javascript",
+    "application/x-ecmascript",
+    "application/x-javascript",
+    "text/ecmascript",
+    "text/javascript",
+    "text/javascript1.0",
+    "text/javascript1.1",
+    "text/javascript1.2",
+    "text/javascript1.3",
+    "text/javascript1.4",
+    "text/javascript1.5",
+    "text/jscript",
+    "text/livescript",
+    "text/x-ecmascript",
+    "text/x-javascript",
+];
+
+/// Where the parameter `name`, in lowercase, is.
+pub(crate) fn find(parameters: &Vec<(String, Vec<u8>)>, name: &str) -> Option<usize>
+    ensures none { result ≡ None → specs.has name.now parameters.now ≡ false }
+    ensures some { (at : ℕ) → result ≡ Some at → (at < length parameters.now) × (specs.has name.now parameters.now ≡ true) }
+{
+    let mut at = 0;
+    while at < parameters.len() {
+        if is_same(parameters[at].0.as_str(), name) {
+            return Some(at);
+        }
+        at += 1;
+    }
+    None
+}
+
+fn is_same(one: &str, other: &str) -> bool
+    ensures { result ≡ specs.same one.now other.now }
+{
+    one == other
+}
+
+/// The parameters of a MIME type, each a name and a value.
+#[derive(Clone, Copy)]
+pub struct Parameters<'a> {
+    left: &'a [(String, Vec<u8>)],
+}
+
+impl<'a> Iterator for Parameters<'a> {
+    type Item = (&'a str, &'a [u8]);
+
+    ghost next_gives = { specs.Lifted specs.Gives_parameter };
+    ghost remaining = { specs.parameters_left };
+
+    fn next(&mut self) -> Option<(&'a str, &'a [u8])> {
+        if self.left.len() == 0 {
+            return None;
+        }
+        let left = self.left;
+        self.left = &left[1..];
+        Some((left[0].0.as_str(), left[0].1.as_slice()))
+    }
+}

@@ -1,0 +1,84 @@
+-- Copyright 2026 The mimic contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- That write.rt gives what the model says.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Writing ⦃this_target : ThisTarget⦄ where
+
+from Rattle.mimic.crate.needs use
+    write-write_parameters-loop-parameter-preserved-goal, write-write_parameters-returns-goal,
+    write-write_value-loop-byte-init-goal, write-write_value-loop-byte-preserved-goal, write-write_value-returns-goal
+from Rattle.mimic.specs.Mime use Pair, escaped, is_name, written_parameters, written_value
+from RattleGenerated.Prelude use
+    List, None, Some, [], cond, eqb, false, inl, inr, refl, true, ℕ, ◌++◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌⊎◌
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub write-write_parameters-loop-parameter-preserved {𝓁} : write-write_parameters-loop-parameter-preserved-goal {𝓁}
+write-write_parameters-loop-parameter-preserved known =
+  let p = known.in-Some.field-0.now in
+  let rest = known.borrow-next.new in
+  let out = known.loop-parameter.out in
+  let last = written_parameters rest in
+  let items : known.loop-parameter.parameter-iterator ≡ p ∷ rest = grind only (known.next.ensures.value, known.in-Some.is) in
+  let wrote : known.borrow-write_value.new ≡ (((out ++ (59 ∷ [])) ++ p.0) ++ (61 ∷ [])) ++ written_value p.1 =
+        known.write_value.ensures.value ∙ ap (λ it. known.borrow-push-2.new ++ written_value it) known.as_slice.ensures.value
+        ∙ ap (λ it. it ++ written_value p.1) (known.push-2.ensures.value
+          ∙ ap (λ it. it ++ (61 ∷ [])) (known.extend_from_bytes.ensures.value
+            ∙ ap (λ it. known.borrow-push.new ++ it) known.as_bytes.ensures.same
+            ∙ ap (λ it. it ++ p.0) known.push.ensures.value)) in
+  ap (λ it. it ++ last) wrote
+  ∙ append_assoc (((out ++ (59 ∷ [])) ++ p.0) ++ (61 ∷ [])) (written_value p.1) last
+  ∙ append_assoc ((out ++ (59 ∷ [])) ++ p.0) (61 ∷ []) (written_value p.1 ++ last)
+  ∙ append_assoc (out ++ (59 ∷ [])) p.0 (61 ∷ (written_value p.1 ++ last))
+  ∙ append_assoc out (59 ∷ []) (p.0 ++ (61 ∷ (written_value p.1 ++ last)))
+  ∙ ap (λ it. out ++ written_parameters it) (sym items) ∙ known.loop-parameter.invariant
+
+pub write-write_parameters-returns {𝓁} : write-write_parameters-returns-goal {𝓁}
+write-write_parameters-returns known =
+  let out = known.loop-parameter.out in
+  let ended : known.loop-parameter.parameter-iterator ≡ [] = grind only (known.next.ensures.value, known.in-None.is) in
+  known.end-out ∙ sym (append-nil out) ∙ ap (λ it. out ++ written_parameters it) (sym ended) ∙ known.loop-parameter.invariant
+
+pub write-write_value-loop-byte-init {𝓁} : write-write_value-loop-byte-init-goal {𝓁}
+write-write_value-loop-byte-init known =
+  let value = known.args.value.now in
+  let items : known.into_iter.result ≡ value = grind only known.into_iter.ensures.value in
+  ap (λ it. it ++ escaped known.into_iter.result) known.push.ensures.value
+  ∙ append_assoc known.args.out.old (34 ∷ []) (escaped known.into_iter.result)
+  ∙ ap (λ it. known.args.out.old ++ (34 ∷ escaped it)) items
+
+pub write-write_value-loop-byte-preserved {𝓁} : write-write_value-loop-byte-preserved-goal {𝓁}
+write-write_value-loop-byte-preserved known =
+  let c = known.in-Some.field-0.now in
+  let rest = known.borrow-next.new in
+  let out = known.loop-byte.out in
+  let items : known.loop-byte.byte-iterator ≡ c ∷ rest = grind only (known.next.ensures.value, known.in-Some.is) in
+  let one : known.borrow-push-2.new ++ escaped rest ≡ out ++ escaped (c ∷ rest) =
+        ap (λ it. it ++ escaped rest) known.push-2.ensures.value
+        ∙ append_assoc known.after-if-byte-eq34.out (c ∷ []) (escaped rest)
+        ∙ elim known.after-if-byte-eq34.branch [
+            inl way ↦
+              let special : (eqb c 34 || eqb c 92) ≡ true = grind only (way.after-if-byte-eq34-2.branch) in
+              ap (λ it. it ++ (c ∷ escaped rest)) (way.out-is ∙ way.push-then-byte-eq92.ensures.value)
+              ∙ append_assoc out (92 ∷ []) (c ∷ escaped rest)
+              ∙ ap (λ it. out ++ cond it (92 ∷ c ∷ escaped rest) (c ∷ escaped rest)) (sym special)
+          | inr way ↦
+              let plain : (eqb c 34 || eqb c 92) ≡ false = grind only (way.if-byte-eq34.is, way.if-byte-eq92.is) in
+              ap (λ it. it ++ (c ∷ escaped rest)) way.out-is
+              ∙ ap (λ it. out ++ cond it (92 ∷ c ∷ escaped rest) (c ∷ escaped rest)) (sym plain)
+          ] in
+  one ∙ ap (λ it. out ++ escaped it) (sym items) ∙ known.loop-byte.invariant
+
+pub write-write_value-returns {𝓁} : write-write_value-returns-goal {𝓁}
+write-write_value-returns known =
+  let value = known.args.value.now in
+  let out = known.loop-byte.out in
+  let ended : known.loop-byte.byte-iterator ≡ [] = grind only (known.next.ensures.value, known.in-None.is) in
+  let all_out : out ≡ known.args.out.old ++ (34 ∷ escaped value) =
+        sym (append-nil out) ∙ ap (λ it. out ++ escaped it) (sym ended) ∙ known.loop-byte.invariant in
+  let not_token = sym known.is_name.ensures.value ∙ known.if-is_name.is in
+  known.push-3.ensures.value ∙ ap (λ it. it ++ (34 ∷ [])) all_out
+  ∙ append_assoc known.args.out.old (34 ∷ escaped value) (34 ∷ [])
+  ∙ ap (λ it. known.args.out.old ++ cond it value (34 ∷ (escaped value ++ (34 ∷ [])))) (sym not_token)

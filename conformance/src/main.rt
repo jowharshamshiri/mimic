@@ -1,0 +1,206 @@
+// Copyright 2026 The mimic contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Runs mimic on the MIME types of web-platform-tests, the JSON files in this folder. A case of `mime-types.json` and
+//! `generated-mime-types.json` has an input and what it is once it is read and written, or null if it is no MIME type.
+//! A case of `mime-groups.json` has an input and the groups it is in. mimic has four of the groups.
+//!
+//! What is read is also written and read again, and has to be equal.
+
+#![dialect(Rust)]
+
+use mimic::MimeType;
+use std::fs;
+use std::process::ExitCode;
+
+/// The parts of these files' JSON: no numbers, and `true`, `false` and `null` are one.
+enum Json {
+    Word,
+    Text(Vec<u32>),
+    Array(Vec<Json>),
+    Object(Vec<(Vec<u32>, Json)>),
+}
+
+struct Reader {
+    text: Vec<char>,
+    at: usize,
+}
+
+impl Reader {
+    fn next(&mut self) -> char {
+        self.at += 1;
+        self.text[self.at - 1]
+    }
+
+    fn peek(&mut self) -> char {
+        while self.text[self.at].is_ascii_whitespace() {
+            self.at += 1;
+        }
+        self.text[self.at]
+    }
+
+    /// Whether `c` comes next, which is then passed.
+    fn takes(&mut self, c: char) -> bool {
+        let is = self.peek() == c;
+        if is {
+            self.at += 1;
+        }
+        is
+    }
+
+    fn string(&mut self) -> Vec<u32> {
+        assert!(self.takes('"'), "a string");
+        let mut out = Vec::new();
+        loop {
+            match self.next() {
+                '"' => return out,
+                '\\' => out.push(match self.next() {
+                    'u' => {
+                        let digits: String = (0..4).map(|_| self.next()).collect();
+                        u32::from_str_radix(digits.as_str(), 16).expect("four hexadecimal digits")
+                    }
+                    'n' => 0x0a,
+                    'r' => 0x0d,
+                    't' => 0x09,
+                    'b' => 0x08,
+                    'f' => 0x0c,
+                    c => c as u32,
+                }),
+                c => out.push(c as u32),
+            }
+        }
+    }
+
+    fn value(&mut self) -> Json {
+        match self.peek() {
+            '"' => Json::Text(self.string()),
+            '[' => {
+                self.at += 1;
+                let mut all = Vec::new();
+                while !self.takes(']') {
+                    all.push(self.value());
+                    self.takes(',');
+                }
+                Json::Array(all)
+            }
+            '{' => {
+                self.at += 1;
+                let mut all = Vec::new();
+                while !self.takes('}') {
+                    let name = self.string();
+                    assert!(self.takes(':'), "a colon");
+                    all.push((name, self.value()));
+                    self.takes(',');
+                }
+                Json::Object(all)
+            }
+            _ => {
+                while self.text[self.at].is_ascii_alphabetic() {
+                    self.at += 1;
+                }
+                Json::Word
+            }
+        }
+    }
+}
+
+/// The cases of a file: its objects. Its strings are comments.
+fn cases(name: &str) -> Vec<Vec<(Vec<u32>, Json)>> {
+    let text = fs::read_to_string(name).expect("a readable file");
+    let mut reader = Reader { text: text.chars().collect(), at: 0 };
+    let Json::Array(all) = reader.value() else { panic!("{name} is no array") };
+    let mut out = Vec::new();
+    for one in all {
+        if let Json::Object(members) = one {
+            out.push(members);
+        }
+    }
+    out
+}
+
+fn member<'a>(case: &'a [(Vec<u32>, Json)], name: &str) -> &'a Json {
+    for (its_name, value) in case {
+        if its_name.len() == name.len() && its_name.iter().zip(name.bytes()).all(|(a, b)| *a == b as u32) {
+            return value;
+        }
+    }
+    panic!("a case has no {name}")
+}
+
+/// A text as bytes, each the character of its number. A character above U+00FF has no byte. U+007F stands for it, which the
+/// standard allows nowhere either.
+fn bytes(text: &[u32]) -> Vec<u8> {
+    text.iter().map(|c| if *c <= 0xff { *c as u8 } else { 0x7f }).collect()
+}
+
+fn input(case: &[(Vec<u32>, Json)]) -> Vec<u8> {
+    let Json::Text(text) = member(case, "input") else { panic!("an input is no string") };
+    bytes(text)
+}
+
+/// Whether a type that is written and read again is equal.
+fn survives(it: &MimeType) -> bool {
+    MimeType::parse(&it.to_bytes()).as_ref() == Ok(it)
+}
+
+/// How many cases a file has, and how many fail.
+fn run_types(name: &str) -> (usize, usize) {
+    let all = cases(name);
+    let mut failed = 0;
+    for case in &all {
+        let input = input(case);
+        let holds = match (MimeType::parse(&input), member(case, "output")) {
+            (Ok(it), Json::Text(output)) => it.to_bytes() == bytes(output) && survives(&it),
+            (Err(_), Json::Word) => true,
+            _ => false,
+        };
+        if !holds {
+            failed += 1;
+            println!("failed: {name}: {input:?}");
+        }
+    }
+    (all.len(), failed)
+}
+
+fn run_groups(name: &str) -> (usize, usize) {
+    let all = cases(name);
+    let mut failed = 0;
+    for case in &all {
+        let input = input(case);
+        let Json::Array(groups) = member(case, "groups") else { panic!("groups are no array") };
+        let has = |group: &str| {
+            groups.iter().any(|it| match it {
+                Json::Text(text) => bytes(text) == group.as_bytes(),
+                _ => false,
+            })
+        };
+        let holds = match MimeType::parse(&input) {
+            Ok(it) => {
+                it.is_json() == has("JSON")
+                    && it.is_xml() == has("XML")
+                    && it.is_html() == has("HTML")
+                    && it.is_javascript() == has("JavaScript")
+                    && survives(&it)
+            }
+            Err(_) => false,
+        };
+        if !holds {
+            failed += 1;
+            println!("failed: {name}: {input:?}");
+        }
+    }
+    (all.len(), failed)
+}
+
+fn main() -> ExitCode {
+    let (types, one) = run_types("mime-types.json");
+    let (generated, two) = run_types("generated-mime-types.json");
+    let (groups, three) = run_groups("mime-groups.json");
+    if (types, generated, groups) != (77, 881, 146) {
+        println!("failed: {types}, {generated} and {groups} cases are not the suite");
+        return ExitCode::FAILURE;
+    }
+    let failed = one + two + three;
+    println!("{} MIME types read and written, {groups} put in their groups; {failed} failed", types + generated);
+    if failed == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}

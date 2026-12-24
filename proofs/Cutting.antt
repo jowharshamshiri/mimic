@@ -1,0 +1,127 @@
+-- Copyright 2026 The mimic contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- That the scans in token.rt give what the model says.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Cutting ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, take_next
+from Rattle.core.specs.Text.Char use to_ascii_lowercase
+from Rattle.core.specs.Text.Utf8 use encode
+from Rattle.mimic.crate.needs use
+    token-lowercase-loop-byte-preserved-goal, token-lowercase-returns-goal, token-trim_end-loop-end-init-goal,
+    token-trim_end-loop-end-preserved-goal, token-trim_end-returns-then-not-is_space-goal,
+    token-trim_start-loop-at-preserved-goal, token-trim_start-returns-then-not-is_space-goal,
+    token-until-loop-at-preserved-goal, token-until-returns-then-bytes-other-goal
+from Rattle.mimic.specs.Lemmas.Mime use both, is_name-all, lower-small, trim_end-kept, trim_end-space
+from Rattle.mimic.specs.Mime use all, is_space, is_token, lower, name, trim_end, trim_start, until
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], cond, drop, eqb, false, inl, inr, length, refl, take, true, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌||◌, ◌∷◌,
+    ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use get_elem?, take-length
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- The byte at `at`, before what stands after it.
+until-stops : (one other c : ℕ) (s : List ℕ) → (c ≡ one) ⊎ (c ≡ other) → until one other (c ∷ s) ≡ 0
+until-stops one other c s is = grind only is
+
+pub token-until-returns-then-bytes-other {𝓁} : token-until-returns-then-bytes-other-goal {𝓁}
+token-until-returns-then-bytes-other known =
+  let s = known.args.bytes.now in
+  let at = known.loop-at.at in
+  let c = known.element-bytes.value in
+  let stops : (c ≡ known.args.one) ⊎ (c ≡ known.args.other) = grind only (known.after-if-bytes-one-2.branch) in
+  let here = ap (until known.args.one known.args.other) (drop_next s at known.element-bytes.is)
+        ∙ until-stops known.args.one known.args.other c (drop (at + 1) s) stops in
+  omega only (known.loop-at.invariant.1, here)
+
+pub token-until-loop-at-preserved {𝓁} : token-until-loop-at-preserved-goal {𝓁}
+token-until-loop-at-preserved known =
+  let s = known.args.bytes.now in
+  let at = known.loop-at.at in
+  let rest = drop (at + 1) s in
+  let one = known.args.one in
+  let other = known.args.other in
+  let step : until one other (known.element-bytes.value ∷ rest) ≡ suc (until one other rest) =
+        grind only (known.if-bytes-one.is, known.if-bytes-other.is) in
+  let here = ap (until one other) (drop_next s at known.element-bytes.is) ∙ step in
+  rw known.at.is
+    (omega only (known.loop-at-test.is, known.len.ensures.value), omega only (known.loop-at.invariant.1, here))
+
+pub token-trim_start-returns-then-not-is_space {𝓁} : token-trim_start-returns-then-not-is_space-goal {𝓁}
+token-trim_start-returns-then-not-is_space known =
+  let s = known.args.bytes.now in
+  let at = known.loop-at.at in
+  let c = known.element-bytes.value in
+  let next = drop_next s at known.element-bytes.is in
+  let plain : is_space c ≡ false = sym known.is_space.ensures.value ∙ known.if-not-is_space.is in
+  let step : trim_start (c ∷ drop (at + 1) s) ≡ c ∷ drop (at + 1) s = rw plain refl in
+  known.index.ensures.value ∙ next ∙ sym (known.loop-at.invariant.1 ∙ ap trim_start next ∙ step)
+
+pub token-trim_start-loop-at-preserved {𝓁} : token-trim_start-loop-at-preserved-goal {𝓁}
+token-trim_start-loop-at-preserved known =
+  let s = known.args.bytes.now in
+  let at = known.loop-at.at in
+  let c = known.element-bytes.value in
+  let space : is_space c ≡ true = sym known.is_space.ensures.value ∙ known.if-not-is_space.is in
+  let step : trim_start (c ∷ drop (at + 1) s) ≡ trim_start (drop (at + 1) s) = rw space refl in
+  rw known.at.is
+    (omega only (known.loop-at-test.is, known.len.ensures.value),
+      known.loop-at.invariant.1 ∙ ap trim_start (drop_next s at known.element-bytes.is) ∙ step)
+
+pub token-trim_end-loop-end-init {𝓁} : token-trim_end-loop-end-init-goal {𝓁}
+token-trim_end-loop-end-init known =
+  let s = known.args.bytes.now in
+  rw known.len-end.ensures.value (omega, ap trim_end (sym (take-length s)))
+
+last : (s : List ℕ) (end c : ℕ) → 0 < end → get_elem? s (end - 1) ≡ Some c → take end s ≡ take (end - 1) s ++ (c ∷ [])
+last s end c some is =
+  let next : end ≡ (end - 1) + 1 = omega only some in
+  ap (λ n. take n s) next ∙ take_next s (end - 1) is
+
+pub token-trim_end-returns-then-not-is_space {𝓁} : token-trim_end-returns-then-not-is_space-goal {𝓁}
+token-trim_end-returns-then-not-is_space known =
+  let s = known.args.bytes.now in
+  let end = known.loop-end.end in
+  let c = known.element-bytes.value in
+  let it = last s end c known.loop-end-test.is known.element-bytes.is in
+  let plain : is_space c ≡ false = sym known.is_space.ensures.value ∙ known.if-not-is_space.is in
+  known.index.ensures.value ∙ it
+  ∙ sym (known.loop-end.invariant.1 ∙ ap trim_end it ∙ trim_end-kept (take (end - 1) s) c plain)
+
+pub token-trim_end-loop-end-preserved {𝓁} : token-trim_end-loop-end-preserved-goal {𝓁}
+token-trim_end-loop-end-preserved known =
+  let s = known.args.bytes.now in
+  let end = known.loop-end.end in
+  let c = known.element-bytes.value in
+  let it = last s end c known.loop-end-test.is known.element-bytes.is in
+  let space : is_space c ≡ true = sym known.is_space.ensures.value ∙ known.if-not-is_space.is in
+  rw known.end.is
+    (omega only known.loop-end.invariant.0,
+      known.loop-end.invariant.1 ∙ ap trim_end it ∙ trim_end-space (take (end - 1) s) c space)
+
+pub token-lowercase-loop-byte-preserved {𝓁} : token-lowercase-loop-byte-preserved-goal {𝓁}
+token-lowercase-loop-byte-preserved known =
+  let c = known.in-Some.field-0.now in
+  let rest = known.borrow-next.new in
+  let before = known.loop-byte.invariant in
+  let items : known.loop-byte.byte-iterator ≡ c ∷ rest = grind only (known.next.ensures.value, known.in-Some.is) in
+  let tokens = both (is_token c) (all is_token rest) (ap (all is_token) (sym items) ∙ before.1) in
+  let one : encode known.to_ascii_lowercase.result ≡ to_ascii_lowercase c ∷ [] =
+        ap encode known.to_ascii_lowercase.ensures.value ∙ lower-small c tokens.0 in
+  let wrote = known.push.ensures.value ∙ ap (λ it. known.loop-byte.out ++ it) one in
+  (ap (λ it. it ++ lower rest) wrote ∙ append_assoc known.loop-byte.out (to_ascii_lowercase c ∷ []) (lower rest)
+      ∙ ap (λ it. known.loop-byte.out ++ lower it) (sym items) ∙ before.0,
+    tokens.1)
+
+pub token-lowercase-returns {𝓁} : token-lowercase-returns-goal {𝓁}
+token-lowercase-returns known =
+  let ended : known.loop-byte.byte-iterator ≡ [] = grind only (known.next.ensures.value, known.in-None.is) in
+  let all_out : known.loop-byte.out ≡ lower known.args.bytes.now =
+        sym (append-nil known.loop-byte.out) ∙ ap (λ it. known.loop-byte.out ++ lower it) (sym ended)
+        ∙ known.loop-byte.invariant.0 in
+  let is = sym known.is_name.ensures.value ∙ known.if-not-is_name.is in
+  ap Some all_out ∙ ap (λ it. cond it (Some (lower known.args.bytes.now)) None) (sym is)

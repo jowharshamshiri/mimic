@@ -1,0 +1,185 @@
+-- Copyright 2026 The mimic contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- That parse.rt gives what the model says.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Reading ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from Rattle.mimic.crate.needs use
+    parse-parameters-loop-rest-init-goal, parse-parameters-loop-rest-preserved-goal, parse-parameters-loop-rest-smaller-goal,
+    parse-parse-returns-goal, parse-quoted-loop-rest-preserved-goal, parse-quoted-returns-goal,
+    parse-quoted-returns-then-byte-eq34-goal
+from Rattle.mimic.specs.Lemmas.Mime use join, parameter-shorter, parameters-are, quoted-end, quoted-plain, read-next
+from Rattle.mimic.specs.Mime use
+    Pair, add, after_kind, from_kind, has, name, parameter, parameters, parsed, prepend, quoted, read, skip, trim_end, trim_start,
+    until, with_subtype
+from RattleGenerated.Prelude use
+    Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, inl, inr, length, ltb, not, refl, take, true, ℕ, ◌&&◌,
+    ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use get_elem?
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- A text with a first byte is that byte and the rest.
+opened : (s : List ℕ) (c : ℕ) → get_elem? s 0 ≡ Some c → s ≡ c ∷ drop 1 s
+opened [] c is = absurd grind
+opened (d ∷ s) c is = let it : d ≡ c = grind only is in ap (λ d. d ∷ s) it
+
+some : (s : List ℕ) → 0 < length s → (c : ℕ) × (s ≡ c ∷ drop 1 s)
+some [] is = absurd (omega only is)
+some (c ∷ s) _ = (c, refl)
+
+none : (s : List ℕ) → length s ≡ 0 → s ≡ []
+none [] _ = refl
+none (_ ∷ _) is = absurd (omega only is)
+
+pub parse-parameters-loop-rest-init {𝓁} : parse-parameters-loop-rest-init-goal {𝓁}
+parse-parameters-loop-rest-init known =
+  let s = known.args.text.now in
+  parameters-are s ∙ ap (read (length s) s) (sym known.new-found.ensures.value)
+
+-- What the two branches make of the parameters found so far.
+added : (p : Pair) (found : List Pair) (test : _) → (ltb (length found) 1000 && not (has p.0 found)) ≡ test
+    → add (Some p) found ≡ cond test (found ++ (p ∷ [])) found
+added p found test is = ap (λ it. cond it (found ++ (p ∷ [])) found) is
+
+pub parse-parameters-loop-rest-preserved {𝓁} : parse-parameters-loop-rest-preserved-goal {𝓁}
+parse-parameters-loop-rest-preserved known =
+  let s = known.loop-rest.rest.now in
+  let found = known.loop-rest.found in
+  let first = some s (omega only (known.loop-rest-test.is, known.len.ensures.value)) in
+  let after = drop 1 s in
+  let one : (known.parameter-one.result.0, known.parameter-one.result.1.now) ≡ parameter after =
+        known.parameter-one.ensures.value ∙ ap parameter known.index.ensures.value in
+  let now_found : known.after-match-one.found ≡ add known.parameter-one.result.0 found =
+        elim known.after-match-one.branch [
+          inr way ↦ way.found-is ∙ ap (λ it. add it found) (sym way.in-None.is)
+        | inl way ↦
+            let p = way.in-Some.field-0 in
+            way.found-is ∙ elim way.after-if-len-lt1000.branch [
+              inl yes_way ↦
+                let new : has p.0 found ≡ false =
+                      grind only (yes_way.find.ensures.none, yes_way.as_str.ensures.value, yes_way.is_none.ensures.value,
+                        yes_way.if-is_none.is) in
+                let test : (ltb (length found) 1000 && not (has p.0 found)) ≡ true =
+                      grind only (new, yes_way.if-len-lt1000.is, way.len-in-Some.ensures.value) in
+                yes_way.found-is ∙ yes_way.push.ensures.value ∙ sym (added p found true test)
+                ∙ ap (λ it. add it found) (sym way.in-Some.is)
+            | inr no_way ↦
+                let test : (ltb (length found) 1000 && not (has p.0 found)) ≡ false =
+                      elim no_way.not-then-len-lt1000.branch [
+                        inl full ↦ grind only (full.if-len-lt1000.is, way.len-in-Some.ensures.value)
+                      | inr old ↦ already old.find.result (has p.0 found) (ltb (length found) 1000)
+                            (λ at is. ap (λ it. has it found) (sym old.as_str.ensures.value) ∙ (old.find.ensures.some at is).1)
+                            (sym old.is_none.ensures.value ∙ old.if-is_none.is)
+                      ] in
+                no_way.found-is ∙ sym (added p found false test) ∙ ap (λ it. add it found) (sym way.in-Some.is)
+            ]
+        ] in
+  known.loop-rest.invariant ∙ ap (λ it. read (length it) it found) first.1
+  ∙ read-next first.0 after found
+  ∙ ap (λ it. read (length it.1) it.1 (add it.0 found)) (sym one)
+  ∙ ap (read (length known.parameter-one.result.1.now) known.parameter-one.result.1.now) (sym now_found)
+  where
+    already : (at : Option ℕ) (old room : _) → ((n : ℕ) → at ≡ Some n → old ≡ true)
+        → elim at [ Some _ ↦ false | None ↦ true ] ≡ false → (room && not old) ≡ false
+    already None old room _ is = absurd grind
+    already (Some n) old room has_it _ = grind only (has_it n refl)
+
+pub parse-parameters-loop-rest-smaller {𝓁} : parse-parameters-loop-rest-smaller-goal {𝓁}
+parse-parameters-loop-rest-smaller known =
+  let s = known.loop-rest.rest.now in
+  let first = some s (omega only (known.loop-rest-test.is, known.len.ensures.value)) in
+  let after = drop 1 s in
+  let one : known.parameter-one.result.1.now ≡ (parameter after).1 =
+        ap (λ it. it.1) (known.parameter-one.ensures.value ∙ ap parameter known.index.ensures.value) in
+  omega only (ap length one, ap length first.1, parameter-shorter after)
+
+join-more : (front : List ℕ) (c : ℕ) (it : List ℕ × List ℕ) → join front (prepend c it) ≡ join (front ++ (c ∷ [])) it
+join-more front c it = ap (λ text. (text, it.1)) (sym (append_assoc front (c ∷ []) it.0))
+
+pub parse-quoted-returns-then-byte-eq34 {𝓁} : parse-quoted-returns-then-byte-eq34-goal {𝓁}
+parse-quoted-returns-then-byte-eq34 known =
+  let s = known.loop-rest.rest.now in
+  let value = known.loop-rest.value in
+  let text : s ≡ 34 ∷ drop 1 s =
+        opened s known.element-rest.value known.element-rest.is ∙ ap (λ c. c ∷ drop 1 s) known.if-byte-eq34.is in
+  sym (known.loop-rest.invariant ∙ ap (λ it. join value (quoted it)) text ∙ ap (join value) (quoted-end (drop 1 s))
+    ∙ ap (λ it. (it, drop 1 s)) (append-nil value) ∙ ap (λ it. (value, it)) (sym known.index-rest.ensures.value))
+
+pub parse-quoted-loop-rest-preserved {𝓁} : parse-quoted-loop-rest-preserved-goal {𝓁}
+parse-quoted-loop-rest-preserved known =
+  let s = known.loop-rest.rest.now in
+  let value = known.loop-rest.value in
+  let c = known.element-rest.value in
+  let after = known.index-rest.result.now in
+  let text : s ≡ c ∷ after =
+        opened s c known.element-rest.is ∙ ap (λ it. c ∷ it) (sym known.index-rest.ensures.value) in
+  known.loop-rest.invariant ∙ ap (λ it. join value (quoted it)) text ∙ elim known.after-if-byte-eq92.branch [
+      inl way ↦
+        let d = way.element-rest-2.value in
+        let last = way.index-rest-then-len-gt0.result.now in
+        let two : after ≡ d ∷ last =
+              opened after d way.element-rest-2.is ∙ ap (λ it. d ∷ it) (sym way.index-rest-then-len-gt0.ensures.value) in
+        let wrote : known.after-if-byte-eq92.value ≡ value ++ (d ∷ []) = way.value-is ∙ way.push.ensures.value in
+        ap (λ c. join value (quoted (c ∷ after))) way.if-byte-eq92.is ∙ ap (λ it. join value (quoted (92 ∷ it))) two
+        ∙ join-more value d (quoted last)
+        ∙ ap (λ it. join it (quoted last)) (sym wrote)
+        ∙ ap (λ it. join known.after-if-byte-eq92.value (quoted it)) (ap (λ it. it.now) (sym way.rest-is))
+    | inr way ↦
+        let wrote : known.after-if-byte-eq92.value ≡ value ++ (c ∷ []) = way.value-is ∙ way.push-else-byte-eq92.ensures.value in
+        let step : quoted (c ∷ after) ≡ prepend c (quoted after) = elim way.not-then-byte-eq92.branch [
+              inl other ↦ quoted-plain c after known.if-byte-eq34.is other.if-byte-eq92.is
+            | inr ends ↦
+                let empty = none after (omega only (ends.if-len-gt0.is, ends.len-then-byte-eq92.ensures.value)) in
+                rw (empty, ends.if-byte-eq92.is) refl
+            ] in
+        ap (join value) step ∙ join-more value c (quoted after)
+        ∙ ap (λ it. join it (quoted after)) (sym wrote)
+        ∙ ap (λ it. join known.after-if-byte-eq92.value (quoted it)) (ap (λ it. it.now) (sym way.rest-is))
+    ]
+
+pub parse-quoted-returns {𝓁} : parse-quoted-returns-goal {𝓁}
+parse-quoted-returns known =
+  let value = known.loop-rest.value in
+  let empty = none known.loop-rest.rest.now (omega only (known.loop-rest-test.is, known.len.ensures.value)) in
+  sym (known.loop-rest.invariant ∙ ap (λ it. join value (quoted it)) empty ∙ ap (λ it. (it, [])) (append-nil value)
+    ∙ ap (λ it. (value, it)) (sym empty))
+
+pub parse-parse-returns {𝓁} : parse-parse-returns-goal {𝓁}
+parse-parse-returns known =
+  let text = known.trim_start-text.result.now in
+  let at = known.until-slash.result in
+  let cut : at ≡ until 47 47 text = known.until-slash.ensures.value in
+  let trimmed : text ≡ trim_start (trim_end known.args.value.now) =
+        known.trim_start-text.ensures.value ∙ ap trim_start known.trim_end.ensures.value in
+  let kind = known.in-Some.field-0 in
+  let its_kind : name (take (until 47 47 text) text) ≡ Some kind =
+        ap (λ n. name (take n text)) (sym cut) ∙ ap name (sym known.index.ensures.value)
+        ∙ sym known.lowercase-kind.ensures.value ∙ known.in-Some.is in
+  let rest = known.index-rest.result.now in
+  let its_rest : drop (until 47 47 text) text ≡ rest =
+        ap (λ n. drop n text) (sym cut) ∙ sym known.index-rest.ensures.value in
+  let long : 0 < length rest = omega only (known.if-len-eq0.is, known.len.ensures.value) in
+  let first = some rest long in
+  let after = known.index-rest-2.result.now in
+  let its_after : rest ≡ first.0 ∷ after = first.1 ∙ ap (λ it. first.0 ∷ it) (sym known.index-rest-2.ensures.value) in
+  let end : known.until-end.result ≡ until 59 59 after = known.until-end.ensures.value in
+  let subtype = known.in-Some-lowercase.field-0 in
+  let its_subtype : name (trim_end (take (until 59 59 after) after)) ≡ Some subtype =
+        ap (λ n. name (trim_end (take n after))) (sym end) ∙ ap (λ it. name (trim_end it)) (sym known.index-2.ensures.value)
+        ∙ ap name (sym known.trim_end-2.ensures.value)
+        ∙ sym known.lowercase-subtype.ensures.value ∙ known.in-Some-lowercase.is in
+  let its_parameters : parameters (skip after) ≡ known.parameters.result =
+        ap (λ n. parameters (drop n after)) (sym end) ∙ ap parameters (sym known.index-3.ensures.value)
+        ∙ sym known.parameters.ensures.value in
+  let essence : known.borrow-push_str.new ≡ kind ++ (47 ∷ subtype) =
+        known.push_str.ensures.value ∙ ap (λ it. it ++ known.as_str.result.now) known.push.ensures.value
+        ∙ ap (λ it. (kind ++ (47 ∷ [])) ++ it) known.as_str.ensures.value ∙ append_assoc kind (47 ∷ []) subtype in
+  sym (ap from_kind (sym trimmed) ∙ ap (λ it. after_kind it (drop (until 47 47 text) text)) its_kind
+    ∙ ap (after_kind (Some kind)) (its_rest ∙ its_after)
+    ∙ ap (λ it. with_subtype kind it (skip after)) its_subtype
+    ∙ ap (λ it. Ok (kind ++ (47 ∷ subtype), it)) its_parameters
+    ∙ ap (λ it. Ok (it, known.parameters.result)) (sym essence))

@@ -1,0 +1,57 @@
+// Copyright 2026 The mimic contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A crate that proves of itself that it does nothing but allocate (`specs/Allows.antt`), and calls all of mimic. Its proof
+//! fails if mimic does not say the same of its own functions.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use mimic::{MAX_PARAMETERS, MimeError, MimeType};
+
+pub fn made(kind: &str, subtype: &str) -> Result<Vec<u8>, MimeError> {
+    let mut it = MimeType::new(kind, subtype)?;
+    it.set_parameter("charset", b"utf-8")?;
+    it.remove_parameter("boundary");
+    let copy = it.clone();
+    if copy == it { Ok(copy.to_bytes()) } else { Err(MimeError::InvalidType) }
+}
+
+pub fn grouped(it: &MimeType) -> bool {
+    it.is_json() || it.is_xml() || it.is_html() || it.is_javascript() || it.kind() == it.subtype()
+}
+
+/// How many parameters have a value that is a token. The loop ends, which the crate's proof needs.
+pub fn tokens(it: &MimeType) -> usize {
+    let mut count: usize = 0;
+    for (name, value) in it.parameters() {
+        if name.len() > 0 && value.len() > 0 && mimic::is_token(value[0]) && count < MAX_PARAMETERS {
+            count += 1;
+        }
+    }
+    count
+}
+
+// The README's examples.
+
+pub enum Body {
+    Json,
+    Form,
+    Unsupported,
+}
+
+/// How a server reads a request's body.
+pub fn body_kind(content_type: &[u8]) -> Body {
+    match MimeType::parse(content_type) {
+        Ok(it) if it.is_json() => Body::Json,
+        Ok(it) if it.essence() == "application/x-www-form-urlencoded" => Body::Form,
+        _ => Body::Unsupported,
+    }
+}
+
+/// The same type with its charset set to UTF-8: `text/html;charset=utf-8`.
+pub fn in_utf8(content_type: &[u8]) -> Result<Vec<u8>, MimeError> {
+    let mut it = MimeType::parse(content_type)?;
+    it.set_parameter("charset", b"utf-8")?;
+    Ok(it.to_bytes())
+}

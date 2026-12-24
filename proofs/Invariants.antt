@@ -1,0 +1,83 @@
+-- Copyright 2026 The mimic contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.mimic.crate.given use
+    mime-find-given, mime-impl-MimeType-is_javascript-given, parse-parameters-given, parse-quoted-given, token-is_name-given,
+    token-is_value-given, token-lowercase-given, token-trim_end-given, token-trim_start-given, token-until-given,
+    write-write_parameters-given, write-write_value-given
+from Rattle.mimic.specs.Lemmas.Mime use join
+from Rattle.mimic.specs.Mime use
+    all, escaped, has, is_token, is_value, lower, parameters, quoted, read, trim_end, trim_start, until, written_parameters
+from RattleGenerated.Prelude use [], drop, length, take, true, ⊤, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+
+abbrev pub token-is_value {𝓁} : token-is_value-given {𝓁, _}
+token-is_value = record {
+  loop-byte = λ now. is_value now.bytes.now ≡ is_value now.byte-iterator;
+}
+
+abbrev pub token-is_name {𝓁} : token-is_name-given {𝓁, _}
+token-is_name = record {
+  loop-byte = λ now. all is_token now.bytes.now ≡ all is_token now.byte-iterator;
+}
+
+abbrev pub token-lowercase {𝓁} : token-lowercase-given {𝓁, _}
+token-lowercase = record {
+  loop-byte = λ now. (now.out ++ lower now.byte-iterator ≡ lower now.bytes.now) × (all is_token now.byte-iterator ≡ true);
+}
+
+abbrev pub token-until {𝓁} : token-until-given {𝓁, _}
+token-until = record {
+  loop-at = λ now.
+      (now.at ≤ length now.bytes.now)
+      × (until now.one now.other now.bytes.now ≡ now.at + until now.one now.other (drop now.at now.bytes.now));
+  loop-at-measure = λ now. length now.bytes - now.at;
+}
+
+abbrev pub token-trim_start {𝓁} : token-trim_start-given {𝓁, _}
+token-trim_start = record {
+  loop-at = λ now. (now.at ≤ length now.bytes.now) × (trim_start now.bytes.now ≡ trim_start (drop now.at now.bytes.now));
+  loop-at-measure = λ now. length now.bytes - now.at;
+}
+
+abbrev pub token-trim_end {𝓁} : token-trim_end-given {𝓁, _}
+token-trim_end = record {
+  loop-end = λ now. (now.end ≤ length now.bytes.now) × (trim_end now.bytes.now ≡ trim_end (take now.end now.bytes.now));
+  loop-end-measure = λ now. now.end;
+}
+
+abbrev pub mime-find {𝓁} : mime-find-given {𝓁, _}
+mime-find = record {
+  loop-at = λ now.
+      (now.at ≤ length now.parameters.now)
+      × (has now.name.now now.parameters.now ≡ has now.name.now (drop now.at now.parameters.now));
+  loop-at-measure = λ now. length now.parameters - now.at;
+}
+
+abbrev pub mime-impl-MimeType-is_javascript {𝓁} : mime-impl-MimeType-is_javascript-given {𝓁, _}
+mime-impl-MimeType-is_javascript = record { loop-name = λ now. ⊤; }
+
+abbrev pub parse-parameters {𝓁} : parse-parameters-given {𝓁, _}
+parse-parameters = record {
+  loop-rest = λ now. parameters now.text.now ≡ read (length now.rest.now) now.rest.now now.found;
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub parse-quoted {𝓁} : parse-quoted-given {𝓁, _}
+parse-quoted = record {
+  loop-rest = λ now. quoted now.bytes.now ≡ join now.value (quoted now.rest.now);
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub write-write_parameters {𝓁} : write-write_parameters-given {𝓁, _}
+write-write_parameters = record {
+  loop-parameter = λ now.
+      now.out.old ++ written_parameters now.parameter-iterator ≡ now.args.out.old ++ written_parameters now.parameters.now;
+}
+
+abbrev pub write-write_value {𝓁} : write-write_value-given {𝓁, _}
+write-write_value = record {
+  loop-byte = λ now. now.out.old ++ escaped now.byte-iterator ≡ now.args.out.old ++ (34 ∷ escaped now.value.now);
+}

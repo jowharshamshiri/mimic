@@ -1,0 +1,187 @@
+-- Copyright 2026 The mimic contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The model of reading and writing a MIME type (MIME Sniffing Standard, sections 4.4 and 4.5). Text is the list of its bytes,
+-- each a number.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Text.Char use is_ascii_alphanumeric, to_ascii_lowercase
+from Rattle.mimic.types use error-MimeError
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ, ⊤,
+    ◌&&◌, ◌++◌, ◌+◌, ◌||◌, ◌<◌, ◌≡◌, ◌≤◌, ◌∷◌
+from native.List use get_elem?
+from std.List use map
+
+-- Bytes.
+
+-- An HTTP token code point. 33 is '!', 35 to 39 are "#$%&'", 42 '*', 43 '+', 45 '-', 46 '.', 94 to 96 "^_`", 124 '|' and 126 '~'.
+abbrev pub is_token : ℕ → Bool
+is_token c =
+  is_ascii_alphanumeric c || eqb c 33 || (leb 35 c && leb c 39) || eqb c 42 || eqb c 43 || eqb c 45 || eqb c 46
+  || (leb 94 c && leb c 96) || eqb c 124 || eqb c 126
+
+-- HTTP whitespace.
+abbrev pub is_space : ℕ → Bool
+is_space c = eqb c 9 || eqb c 10 || eqb c 13 || eqb c 32
+
+-- An HTTP quoted-string token code point.
+abbrev pub is_quotable : ℕ → Bool
+is_quotable c = eqb c 9 || (leb 32 c && not (eqb c 127))
+
+abbrev pub all : (ℕ → Bool) → List ℕ → Bool
+all _ [] = true
+all test (c ∷ s) = test c && all test s
+
+abbrev pub is_value : List ℕ → Bool
+is_value s = all is_quotable s
+
+abbrev pub is_name : List ℕ → Bool
+is_name [] = false
+is_name (c ∷ s) = all is_token (c ∷ s)
+
+abbrev pub lower : List ℕ → List ℕ
+lower s = map to_ascii_lowercase s
+
+-- A token in lowercase.
+abbrev pub name : List ℕ → Option (List ℕ)
+name s = cond (is_name s) (Some (lower s)) None
+
+abbrev pub same : List ℕ → List ℕ → Bool
+same [] [] = true
+same [] (_ ∷ _) = false
+same (_ ∷ _) [] = false
+same (a ∷ s) (b ∷ t) = eqb a b && same s t
+
+-- Cutting a text.
+
+-- How many bytes stand before the first `one` or `other`.
+abbrev pub until : (one other : ℕ) → List ℕ → ℕ
+until _ _ [] = 0
+until one other (c ∷ s) = cond (eqb c one || eqb c other) 0 (suc (until one other s))
+
+abbrev pub trim_start : List ℕ → List ℕ
+trim_start [] = []
+trim_start (c ∷ s) = cond (is_space c) (trim_start s) (c ∷ s)
+
+abbrev pub before_trimmed : ℕ → List ℕ → List ℕ
+before_trimmed c [] = cond (is_space c) [] (c ∷ [])
+before_trimmed c (d ∷ s) = c ∷ d ∷ s
+
+abbrev pub trim_end : List ℕ → List ℕ
+trim_end [] = []
+trim_end (c ∷ s) = before_trimmed c (trim_end s)
+
+-- Reading.
+
+abbrev pub Pair : Type 0
+Pair = List ℕ × List ℕ
+
+abbrev pub prepend : ℕ → Pair → Pair
+prepend c it = (c ∷ it.0, it.1)
+
+-- The text of a quoted string after its first quote, and what follows its last quote.
+abbrev pub quoted : List ℕ → Pair
+quoted [] = ([], [])
+quoted (c ∷ []) = cond (eqb c 34) ([], []) (c ∷ [], [])
+quoted (c ∷ d ∷ s) =
+  cond (eqb c 34) ([], d ∷ s) (cond (eqb c 92) (prepend d (quoted s)) (prepend c (quoted (d ∷ s))))
+
+abbrev pub named : Option (List ℕ) → List ℕ → Option Pair
+named None _ = None
+named (Some n) value = Some (n, value)
+
+abbrev pub checked : (its_name value : List ℕ) → Option Pair
+checked its_name value = cond (is_value value) (named (name its_name) value) None
+
+abbrev pub unless_empty : (its_name value : List ℕ) → Option Pair
+unless_empty _ [] = None
+unless_empty its_name (c ∷ s) = checked its_name (c ∷ s)
+
+abbrev pub skip : List ℕ → List ℕ
+skip s = drop (until 59 59 s) s
+
+-- A parameter from after its equals sign. 34 is the quote and 59 the semicolon.
+abbrev pub valued : (its_name : List ℕ) → List ℕ → Option Pair × List ℕ
+valued _ [] = (None, [])
+valued its_name (c ∷ s) =
+  cond (eqb c 34) (checked its_name (quoted s).0, skip (quoted s).1)
+    (unless_empty its_name (trim_end (take (until 59 59 (c ∷ s)) (c ∷ s))), skip (c ∷ s))
+
+-- A parameter from after its name.
+abbrev pub ended : (its_name : List ℕ) → List ℕ → Option Pair × List ℕ
+ended _ [] = (None, [])
+ended its_name (c ∷ s) = cond (eqb c 59) (None, c ∷ s) (valued its_name s)
+
+abbrev pub from_name : List ℕ → Option Pair × List ℕ
+from_name s = ended (take (until 59 61 s) s) (drop (until 59 61 s) s)
+
+-- What the text after a semicolon starts with: a parameter, or None if it is to be skipped. And what follows it.
+abbrev pub parameter : List ℕ → Option Pair × List ℕ
+parameter s = from_name (trim_start s)
+
+abbrev pub has : List ℕ → List Pair → Bool
+has _ [] = false
+has its_name (p ∷ rest) = same p.0 its_name || has its_name rest
+
+abbrev pub add : Option Pair → List Pair → List Pair
+add None found = found
+add (Some p) found = cond (ltb (length found) 1000 && not (has p.0 found)) (found ++ (p ∷ [])) found
+
+-- The parameters of a text that is empty or starts with a semicolon. The first argument bounds the steps.
+abbrev pub read : ℕ → List ℕ → List Pair → List Pair
+read zero _ found = found
+read (suc _) [] found = found
+read (suc n) (_ ∷ s) found = read n (parameter s).1 (add (parameter s).0 found)
+
+-- Each step takes a byte, so the text's length is steps enough.
+unfoldable pub parameters : List ℕ → List Pair
+parameters s = read (length s) s []
+
+abbrev pub Parts : Type 0
+Parts = Result (List ℕ × List Pair) error-MimeError
+
+abbrev pub with_subtype : (kind : List ℕ) → Option (List ℕ) → (rest : List ℕ) → Parts
+with_subtype _ None _ = Err error-MimeError.InvalidSubtype
+with_subtype kind (Some subtype) rest = Ok (kind ++ (47 ∷ subtype), parameters rest)
+
+abbrev pub after_kind : Option (List ℕ) → List ℕ → Parts
+after_kind None _ = Err error-MimeError.InvalidType
+after_kind (Some _) [] = Err error-MimeError.InvalidSubtype
+after_kind (Some kind) (_ ∷ s) = with_subtype kind (name (trim_end (take (until 59 59 s) s))) (skip s)
+
+abbrev pub from_kind : List ℕ → Parts
+from_kind s = after_kind (name (take (until 47 47 s) s)) (drop (until 47 47 s) s)
+
+-- The essence and the parameters of a MIME type.
+abbrev pub parsed : List ℕ → Parts
+parsed s = from_kind (trim_start (trim_end s))
+
+-- Writing.
+
+abbrev pub escaped : List ℕ → List ℕ
+escaped [] = []
+escaped (c ∷ s) = cond (eqb c 34 || eqb c 92) (92 ∷ c ∷ escaped s) (c ∷ escaped s)
+
+abbrev pub written_value : List ℕ → List ℕ
+written_value s = cond (is_name s) s (34 ∷ (escaped s ++ (34 ∷ [])))
+
+abbrev pub written_parameters : List Pair → List ℕ
+written_parameters [] = []
+written_parameters (p ∷ rest) = 59 ∷ (p.0 ++ (61 ∷ (written_value p.1 ++ written_parameters rest)))
+
+-- What a MIME type always holds.
+
+abbrev pub IsName : List ℕ → Type 0
+IsName s = (is_name s ≡ true) × (lower s ≡ s)
+
+abbrev pub IsEssence : List ℕ → Type 0
+IsEssence s =
+  IsName (take (until 47 47 s) s) × (get_elem? s (until 47 47 s) ≡ Some 47) × IsName (drop (until 47 47 s + 1) s)
+
+abbrev pub AreValid : List Pair → Type 0
+AreValid [] = ⊤
+AreValid (p ∷ rest) = IsName p.0 × (is_value p.1 ≡ true) × (has p.0 rest ≡ false) × AreValid rest
+
+abbrev pub AreParameters : List Pair → Type 0
+AreParameters found = (length found ≤ 1000) × AreValid found

@@ -1,0 +1,106 @@
+// Copyright 2026 The mimic contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Reading a MIME type (MIME Sniffing Standard, section 4.4).
+
+use crate::error::MimeError;
+use crate::mime::{MAX_PARAMETERS, find};
+use crate::token::{is_value, lowercase, trim_end, trim_start, until};
+use std::string::String;
+use std::vec::Vec;
+
+/// The essence and the parameters that `value` has.
+pub(crate) fn parse(value: &[u8]) -> Result<(String, Vec<(String, Vec<u8>)>), MimeError>
+    ensures { result ≡ specs.parsed value.now }
+{
+    let text = trim_start(trim_end(value));
+    let slash = until(text, b'/', b'/');
+    let Some(kind) = lowercase(&text[..slash]) else { return Err(MimeError::InvalidType) };
+    let rest = &text[slash..];
+    if rest.len() == 0 {
+        return Err(MimeError::InvalidSubtype);
+    }
+    let rest = &rest[1..];
+    let end = until(rest, b';', b';');
+    let Some(subtype) = lowercase(trim_end(&rest[..end])) else { return Err(MimeError::InvalidSubtype) };
+    let mut essence = kind;
+    essence.push('/');
+    essence.push_str(subtype.as_str());
+    Ok((essence, parameters(&rest[end..])))
+}
+
+/// The parameters of `text`, which is empty or starts with the semicolon before the first.
+fn parameters(text: &[u8]) -> Vec<(String, Vec<u8>)>
+    ensures { result ≡ specs.parameters text.now }
+{
+    let mut found: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut rest = text;
+    while rest.len() > 0 {
+        let (one, after) = parameter(&rest[1..]);
+        rest = after;
+        if let Some(one) = one {
+            if found.len() < MAX_PARAMETERS && find(&found, one.0.as_str()).is_none() {
+                found.push(one);
+            }
+        }
+    }
+    found
+}
+
+/// The parameter that `text` starts with, unless it is to be skipped, and what follows it.
+fn parameter(text: &[u8]) -> (Option<(String, Vec<u8>)>, &[u8])
+    ensures value { (result.0, result.1.now) ≡ specs.parameter text.now }
+{
+    let text = trim_start(text);
+    let name_end = until(text, b';', b'=');
+    let name = &text[..name_end];
+    let rest = &text[name_end..];
+    if rest.len() == 0 || rest[0] == b';' {
+        return (None, rest);
+    }
+    let rest = &rest[1..];
+    if rest.len() > 0 && rest[0] == b'"' {
+        let (value, after) = quoted(&rest[1..]);
+        return (checked(name, value.as_slice()), &after[until(after, b';', b';')..]);
+    }
+    let end = until(rest, b';', b';');
+    let value = trim_end(&rest[..end]);
+    let one = if value.len() == 0 { None } else { checked(name, value) };
+    (one, &rest[end..])
+}
+
+/// The parameter of this name and value, or None if one of them is not allowed.
+fn checked(name: &[u8], value: &[u8]) -> Option<(String, Vec<u8>)>
+    ensures { result ≡ specs.checked name.now value.now }
+{
+    if !is_value(value) {
+        return None;
+    }
+    let name = lowercase(name)?;
+    let mut copy = Vec::new();
+    copy.extend_from_bytes(value);
+    Some((name, copy))
+}
+
+/// The text of the quoted string whose first quote is before `bytes`, and what follows its last quote. Without a last
+/// quote it goes to the end.
+fn quoted(bytes: &[u8]) -> (Vec<u8>, &[u8])
+    ensures { (result.0, result.1.now) ≡ specs.quoted bytes.now }
+{
+    let mut value: Vec<u8> = Vec::new();
+    let mut rest = bytes;
+    while rest.len() > 0 {
+        let byte = rest[0];
+        rest = &rest[1..];
+        if byte == b'"' {
+            return (value, rest);
+        }
+        if byte == b'\\' && rest.len() > 0 {
+            value.push(rest[0]);
+            rest = &rest[1..];
+        } else {
+            value.push(byte);
+        }
+    }
+    (value, rest)
+}

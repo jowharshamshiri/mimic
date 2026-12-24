@@ -1,0 +1,573 @@
+-- Copyright 2026 The mimic contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- That reading gives what a MIME type always holds, and that it reads back what is written.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Text.Char use to_ascii_lowercase
+from Rattle.core.specs.Text.Utf8 use encode
+from Rattle.mimic.specs.Mime use
+    AreParameters, AreValid, IsEssence, IsName, Pair, Parts, add, after_kind, all, before_trimmed, checked, ended, escaped,
+    from_kind, from_name, has, is_name, is_quotable, is_space, is_token, is_value, lower, name, named, parameter, parameters,
+    parsed, prepend, quoted, read, same, skip, trim_end, trim_start, unless_empty, until, valued, with_subtype,
+    written_parameters, written_value
+from Rattle.mimic.types use error-MimeError
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, inl, inr, leb, length, ltb, not, refl, take,
+    true, ℕ, ⊤, ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use get_elem?, length-append, length-drop, set
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- Bytes.
+
+pub record Plain (c : ℕ) : Type 0 where
+  pub space : is_space c ≡ false
+  pub slash : c ≢ 47
+  pub semicolon : c ≢ 59
+  pub equals : c ≢ 61
+  pub quote : c ≢ 34
+  pub small : c < 128
+
+pub plain : (c : ℕ) → is_token c ≡ true → Plain c
+plain c is = record { space = grind; slash = grind; semicolon = grind; equals = grind; quote = grind; small = grind; }
+
+lower_token : (c : ℕ) → is_token c ≡ true → is_token (to_ascii_lowercase c) ≡ true
+lower_token c is = grind
+
+lower_twice : (c : ℕ) → to_ascii_lowercase (to_ascii_lowercase c) ≡ to_ascii_lowercase c
+lower_twice c = grind
+
+-- In lowercase a token's byte is a character of one byte.
+pub lower-small : (c : ℕ) → is_token c ≡ true → encode (to_ascii_lowercase c) ≡ to_ascii_lowercase c ∷ []
+lower-small c is = let small : to_ascii_lowercase c < 128 = grind in grind only small
+
+pub both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both true b is = (refl, is)
+both false b is = absurd grind
+
+all-lower : (s : List ℕ) → all is_token s ≡ true → all is_token (lower s) ≡ true
+all-lower [] _ = refl
+all-lower (c ∷ s) is =
+  let it = both (is_token c) (all is_token s) is in
+  rw (lower_token c it.0, all-lower s it.1) refl
+
+lower-lower : (s : List ℕ) → lower (lower s) ≡ lower s
+lower-lower [] = refl
+lower-lower (c ∷ s) = rw (lower_twice c, lower-lower s) refl
+
+pub is_name-all : (s : List ℕ) → is_name s ≡ true → all is_token s ≡ true
+is_name-all [] is = absurd grind
+is_name-all (c ∷ s) is = is
+
+is_name-lower : (s : List ℕ) → is_name s ≡ true → is_name (lower s) ≡ true
+is_name-lower [] is = absurd grind
+is_name-lower (c ∷ s) is = all-lower (c ∷ s) is
+
+pub name-valid : (s n : List ℕ) → name s ≡ Some n → IsName n
+name-valid s n is = by_test (is_name s) refl is
+  where
+    by_test : (test : Bool) → is_name s ≡ test → cond test (Some (lower s)) None ≡ Some n → IsName n
+    by_test false _ none = absurd grind
+    by_test true holds some =
+      let it : lower s ≡ n = grind only some in
+      subst IsName it (is_name-lower s holds, lower-lower s)
+
+pub name-itself : (s : List ℕ) → IsName s → name s ≡ Some s
+name-itself s is = rw (is.0, is.1) refl
+
+-- Cutting.
+
+pub take-front : {A : Type 0} (one two : List A) → take (length one) (one ++ two) ≡ one
+take-front [] two = refl
+take-front (x ∷ one) two = ap (λ it. x ∷ it) (take-front one two)
+
+pub drop-front : {A : Type 0} (one two : List A) → drop (length one) (one ++ two) ≡ two
+drop-front [] two = refl
+drop-front (x ∷ one) two = drop-front one two
+
+pub until-tokens : (one other : ℕ) (s rest : List ℕ) → is_token one ≡ false → is_token other ≡ false
+    → all is_token s ≡ true → until one other (s ++ rest) ≡ length s + until one other rest
+until-tokens one other [] rest _ _ _ = omega
+until-tokens one other (c ∷ s) rest not_one not_other is =
+  let it = both (is_token c) (all is_token s) is in
+  let differs : (eqb c one || eqb c other) ≡ false = grind only (it.0, not_one, not_other) in
+  rw (differs, until-tokens one other s rest not_one not_other it.1) (omega)
+
+pub trim_start-token : (s rest : List ℕ) → is_name s ≡ true → trim_start (s ++ rest) ≡ s ++ rest
+trim_start-token [] rest is = absurd grind
+trim_start-token (c ∷ s) rest is =
+  rw ((plain c (both (is_token c) (all is_token s) is).0).space) refl
+
+pub trim_end-space : (s : List ℕ) (c : ℕ) → is_space c ≡ true → trim_end (s ++ (c ∷ [])) ≡ trim_end s
+trim_end-space [] c is = rw is refl
+trim_end-space (d ∷ s) c is = ap (before_trimmed d) (trim_end-space s c is)
+
+-- What ends with something that is not trimmed is not trimmed.
+pub trim_end-front : (s : List ℕ) (c : ℕ) (rest : List ℕ) → trim_end (c ∷ rest) ≡ c ∷ rest
+    → trim_end (s ++ (c ∷ rest)) ≡ s ++ (c ∷ rest)
+trim_end-front [] c rest is = is
+trim_end-front (d ∷ []) c rest is = ap (before_trimmed d) is
+trim_end-front (d ∷ e ∷ s) c rest is = ap (before_trimmed d) (trim_end-front (e ∷ s) c rest is)
+
+pub trim_end-one : (c : ℕ) → is_space c ≡ false → trim_end (c ∷ []) ≡ c ∷ []
+trim_end-one c is = rw is refl
+
+pub trim_end-kept : (s : List ℕ) (c : ℕ) → is_space c ≡ false → trim_end (s ++ (c ∷ [])) ≡ s ++ (c ∷ [])
+trim_end-kept s c is = trim_end-front s c [] (trim_end-one c is)
+
+trim_end-tokens : (s : List ℕ) → all is_token s ≡ true → trim_end s ≡ s
+trim_end-tokens [] _ = refl
+trim_end-tokens (c ∷ []) is = trim_end-one c (plain c (both (is_token c) true is).0).space
+trim_end-tokens (c ∷ d ∷ s) is =
+  ap (before_trimmed c) (trim_end-tokens (d ∷ s) (both (is_token c) (all is_token (d ∷ s)) is).1)
+
+-- Quoted strings.
+
+abbrev pub join : List ℕ → Pair → Pair
+join front it = (front ++ it.0, it.1)
+
+pub quoted-plain : (c : ℕ) (s : List ℕ) → c ≢ 34 → c ≢ 92 → quoted (c ∷ s) ≡ prepend c (quoted s)
+quoted-plain c [] no_quote _ = grind
+quoted-plain c (d ∷ s) no_quote no_backslash = grind
+
+pub quoted-end : (s : List ℕ) → quoted (34 ∷ s) ≡ ([], s)
+quoted-end [] = refl
+quoted-end (_ ∷ _) = refl
+
+pub quoted-escaped : (s rest : List ℕ) → quoted (escaped s ++ (34 ∷ rest)) ≡ (s, rest)
+quoted-escaped [] rest = quoted-end rest
+quoted-escaped (c ∷ s) rest = by_test (quoted-escaped s rest) (eqb c 34 || eqb c 92) refl
+  where
+    by_test : quoted (escaped s ++ (34 ∷ rest)) ≡ (s, rest) → (test : Bool) → (eqb c 34 || eqb c 92) ≡ test
+        → quoted (cond test (92 ∷ c ∷ escaped s) (c ∷ escaped s) ++ (34 ∷ rest)) ≡ (c ∷ s, rest)
+    by_test before true _ = ap (prepend c) before
+    by_test before false is =
+      quoted-plain c (escaped s ++ (34 ∷ rest)) (grind only is) (grind only is) ∙ ap (prepend c) before
+
+-- One parameter.
+
+skip-none : (s : List ℕ) → until 59 59 s ≡ 0 → skip s ≡ s
+skip-none s is = rw is refl
+
+value-token : (n v rest : List ℕ) → is_name v ≡ true → until 59 59 rest ≡ 0
+    → valued n (v ++ rest) ≡ (checked n v, rest)
+value-token n [] rest is _ = absurd grind
+value-token n (c ∷ s) rest is stops =
+  let first = plain c (both (is_token c) (all is_token s) is).0 in
+  let no_quote : eqb c 34 ≡ false = grind only first.quote in
+  let ends : until 59 59 ((c ∷ s) ++ rest) ≡ length (c ∷ s) =
+        until-tokens 59 59 (c ∷ s) rest refl refl is ∙ omega stops in
+  let front : trim_end (take (until 59 59 ((c ∷ s) ++ rest)) ((c ∷ s) ++ rest)) ≡ c ∷ s =
+        ap (λ n. trim_end (take n ((c ∷ s) ++ rest))) ends ∙ ap trim_end (take-front (c ∷ s) rest)
+        ∙ trim_end-tokens (c ∷ s) is in
+  let back : skip ((c ∷ s) ++ rest) ≡ rest = ap (λ n. drop n ((c ∷ s) ++ rest)) ends ∙ drop-front (c ∷ s) rest in
+  rw no_quote (ap (λ it. (unless_empty n it, skip ((c ∷ s) ++ rest))) front ∙ ap (λ it. (checked n (c ∷ s), it)) back)
+
+value-written : (n v rest : List ℕ) → until 59 59 rest ≡ 0 → valued n (written_value v ++ rest) ≡ (checked n v, rest)
+value-written n v rest stops = by_test (is_name v) refl
+  where
+    by_test : (test : Bool) → is_name v ≡ test
+        → valued n (cond test v (34 ∷ (escaped v ++ (34 ∷ []))) ++ rest) ≡ (checked n v, rest)
+    by_test true is = value-token n v rest is stops
+    by_test false _ =
+      let inside : quoted ((escaped v ++ (34 ∷ [])) ++ rest) ≡ (v, rest) =
+            ap quoted (append_assoc (escaped v) (34 ∷ []) rest) ∙ quoted-escaped v rest in
+      ap (λ it. (checked n it.0, skip it.1)) inside ∙ ap (λ it. (checked n v, it)) (skip-none rest stops)
+
+pub parameter-written : (p : Pair) (rest : List ℕ) → IsName p.0 → is_value p.1 ≡ true → until 59 59 rest ≡ 0
+    → parameter (p.0 ++ (61 ∷ (written_value p.1 ++ rest))) ≡ (Some p, rest)
+parameter-written p rest its_name value stops =
+  let after = 61 ∷ (written_value p.1 ++ rest) in
+  let ends : until 59 61 (p.0 ++ after) ≡ length p.0 =
+        until-tokens 59 61 p.0 after refl refl (is_name-all p.0 its_name.0) ∙ omega in
+  let whole : checked p.0 p.1 ≡ Some p = rw (value, name-itself p.0 its_name) refl in
+  ap from_name (trim_start-token p.0 after its_name.0)
+  ∙ ap (λ n. ended (take n (p.0 ++ after)) (drop n (p.0 ++ after))) ends
+  ∙ ap (λ it. ended it (drop (length p.0) (p.0 ++ after))) (take-front p.0 after)
+  ∙ ap (ended p.0) (drop-front p.0 after)
+  ∙ value-written p.0 p.1 rest stops ∙ ap (λ it. (it, rest)) whole
+
+-- All parameters.
+
+quoted-shorter : (n : ℕ) (s : List ℕ) → length s ≤ n → length (quoted s).1 ≤ length s
+quoted-shorter _ [] _ = omega
+quoted-shorter zero (c ∷ s) below = absurd (omega below)
+quoted-shorter (suc n) (c ∷ []) _ = grind
+quoted-shorter (suc n) (c ∷ d ∷ s) below =
+  let two = quoted-shorter n s (omega below) in
+  let one = quoted-shorter n (d ∷ s) (omega below) in
+  grind only (two, one)
+
+pub trim_start-shorter : (s : List ℕ) → length (trim_start s) ≤ length s
+trim_start-shorter [] = omega
+trim_start-shorter (c ∷ s) = grind (trim_start-shorter s)
+
+drop-shorter : (n : ℕ) (s : List ℕ) → length (drop n s) ≤ length s
+drop-shorter n s = omega (length-drop n s)
+
+valued-shorter : (n s : List ℕ) → length (valued n s).1 ≤ length s
+valued-shorter n [] = omega
+valued-shorter n (c ∷ s) = by_test (eqb c 34)
+  where
+    by_test : (test : Bool) → length (cond {A = Option Pair × List ℕ} test (checked n (quoted s).0, skip (quoted s).1)
+        (unless_empty n (trim_end (take (until 59 59 (c ∷ s)) (c ∷ s))), skip (c ∷ s))).1 ≤ length (c ∷ s)
+    by_test true = omega (quoted-shorter (length s) s omega, drop-shorter (until 59 59 (quoted s).1) (quoted s).1)
+    by_test false = drop-shorter (until 59 59 (c ∷ s)) (c ∷ s)
+
+ended-shorter : (n s : List ℕ) → length (ended n s).1 ≤ length s
+ended-shorter n [] = omega
+ended-shorter n (c ∷ s) = by_test (eqb c 59)
+  where
+    by_test : (test : Bool) → length (cond {A = Option Pair × List ℕ} test (None, c ∷ s) (valued n s)).1 ≤ length (c ∷ s)
+    by_test true = omega
+    by_test false = omega (valued-shorter n s)
+
+pub parameter-shorter : (s : List ℕ) → length (parameter s).1 ≤ length s
+parameter-shorter s =
+  let t = trim_start s in
+  omega (ended-shorter (take (until 59 61 t) t) (drop (until 59 61 t) t), drop-shorter (until 59 61 t) t, trim_start-shorter s)
+
+-- Steps beyond the text's length change nothing.
+pub enough : (n m : ℕ) (s : List ℕ) (found : List Pair) → length s ≤ n → length s ≤ m → read n s found ≡ read m s found
+enough zero zero s found _ _ = refl
+enough zero (suc m) [] found _ _ = refl
+enough (suc n) zero [] found _ _ = refl
+enough (suc n) (suc m) [] found _ _ = refl
+enough zero (suc m) (c ∷ s) found below _ = absurd (omega below)
+enough (suc n) zero (c ∷ s) found _ below = absurd (omega below)
+enough (suc n) (suc m) (c ∷ s) found one two =
+  enough n m (parameter s).1 (add (parameter s).0 found) (omega (one, parameter-shorter s)) (omega (two, parameter-shorter s))
+
+pub parameters-are : (s : List ℕ) → parameters s ≡ read (length s) s []
+unfolding parameters
+parameters-are s = refl
+
+pub read-next : (c : ℕ) (s : List ℕ) (found : List Pair)
+    → read (length (c ∷ s)) (c ∷ s) found
+      ≡ read (length (parameter s).1) (parameter s).1 (add (parameter s).0 found)
+read-next c s found =
+  enough (length s) (length (parameter s).1) (parameter s).1 (add (parameter s).0 found) (parameter-shorter s) omega
+
+-- Names.
+
+pub same-itself : (s : List ℕ) → same s s ≡ true
+same-itself [] = refl
+same-itself (c ∷ s) = grind (same-itself s)
+
+pub same-equal : (s t : List ℕ) → same s t ≡ true → s ≡ t
+same-equal [] [] _ = refl
+same-equal [] (_ ∷ _) is = absurd grind
+same-equal (_ ∷ _) [] is = absurd grind
+same-equal (a ∷ s) (b ∷ t) is =
+  let it = both (eqb a b) (same s t) is in
+  let first : a ≡ b = grind only it.0 in
+  rw (first, same-equal s t it.1) refl
+
+same-turned : (s t : List ℕ) → same s t ≡ same t s
+same-turned [] [] = refl
+same-turned [] (_ ∷ _) = refl
+same-turned (_ ∷ _) [] = refl
+same-turned (a ∷ s) (b ∷ t) = grind (same-turned s t)
+
+pub has-append : (n : List ℕ) (one two : List Pair) → has n (one ++ two) ≡ (has n one || has n two)
+has-append n [] two = refl
+has-append n (p ∷ one) two = grind (has-append n one two)
+
+-- What was read is as a MIME type holds it.
+
+abbrev pub Allowed : Option Pair → Type 0
+Allowed None = ⊤
+Allowed (Some p) = IsName p.0 × (is_value p.1 ≡ true)
+
+checked-allowed : (n v : List ℕ) → Allowed (checked n v)
+checked-allowed n v = by_test (is_value v) refl
+  where
+    by_name : (it : Option (List ℕ)) → name n ≡ it → is_value v ≡ true → Allowed (named it v)
+    by_name None _ _ = tt
+    by_name (Some it) is value = (name-valid n it is, value)
+    by_test : (test : Bool) → is_value v ≡ test → Allowed (cond test (named (name n) v) None)
+    by_test false _ = tt
+    by_test true is = by_name (name n) refl is
+
+unless_empty-allowed : (n v : List ℕ) → Allowed (unless_empty n v)
+unless_empty-allowed n [] = tt
+unless_empty-allowed n (c ∷ s) = checked-allowed n (c ∷ s)
+
+valued-allowed : (n s : List ℕ) → Allowed (valued n s).0
+valued-allowed n [] = tt
+valued-allowed n (c ∷ s) = by_test (eqb c 34)
+  where
+    by_test : (test : Bool) → Allowed (cond {A = Option Pair × List ℕ} test (checked n (quoted s).0, skip (quoted s).1)
+        (unless_empty n (trim_end (take (until 59 59 (c ∷ s)) (c ∷ s))), skip (c ∷ s))).0
+    by_test true = checked-allowed n (quoted s).0
+    by_test false = unless_empty-allowed n (trim_end (take (until 59 59 (c ∷ s)) (c ∷ s)))
+
+ended-allowed : (n s : List ℕ) → Allowed (ended n s).0
+ended-allowed n [] = tt
+ended-allowed n (c ∷ s) = by_test (eqb c 59)
+  where
+    by_test : (test : Bool) → Allowed (cond {A = Option Pair × List ℕ} test (None, c ∷ s) (valued n s)).0
+    by_test true = tt
+    by_test false = valued-allowed n s
+
+pub parameter-allowed : (s : List ℕ) → Allowed (parameter s).0
+parameter-allowed s = let t = trim_start s in ended-allowed (take (until 59 61 t) t) (drop (until 59 61 t) t)
+
+pub valid-append : (found : List Pair) (p : Pair) → AreValid found → IsName p.0 → is_value p.1 ≡ true → has p.0 found ≡ false
+    → AreValid (found ++ (p ∷ []))
+valid-append [] p _ its_name value _ = (its_name, value, refl, tt)
+valid-append (q ∷ found) p is its_name value new =
+  let apart : same q.0 p.0 ≡ false = grind only new in
+  let later : has p.0 found ≡ false = grind only new in
+  (is.0, is.1,
+    has-append q.0 found (p ∷ []) ∙ rw (is.2, same-turned p.0 q.0, apart) refl,
+    valid-append found p is.3 its_name value later)
+
+pub add-valid : (it : Option Pair) (found : List Pair) → Allowed it → AreParameters found → AreParameters (add it found)
+add-valid None found _ is = is
+add-valid (Some p) found allowed is = by_test (ltb (length found) 1000 && not (has p.0 found)) refl
+  where
+    by_test : (test : Bool) → (ltb (length found) 1000 && not (has p.0 found)) ≡ test
+        → AreParameters (cond test (found ++ (p ∷ [])) found)
+    by_test false _ = is
+    by_test true holds =
+      let it = both (ltb (length found) 1000) (not (has p.0 found)) holds in
+      let few : length found < 1000 = grind only it.0 in
+      (omega (length-append found (p ∷ []), few), valid-append found p is.1 allowed.0 allowed.1 (grind only it.1))
+
+read-valid : (n : ℕ) (s : List ℕ) (found : List Pair) → AreParameters found → AreParameters (read n s found)
+read-valid zero s found is = is
+read-valid (suc n) [] found is = is
+read-valid (suc n) (_ ∷ s) found is =
+  read-valid n (parameter s).1 (add (parameter s).0 found) (add-valid (parameter s).0 found (parameter-allowed s) is)
+
+pub parameters-valid : (s : List ℕ) → AreParameters (parameters s)
+parameters-valid s = subst AreParameters (sym (parameters-are s)) (read-valid (length s) s [] (omega, tt))
+
+pub essence-valid : (kind subtype : List ℕ) → IsName kind → IsName subtype → IsEssence (kind ++ (47 ∷ subtype))
+essence-valid kind subtype one two =
+  let s = kind ++ (47 ∷ subtype) in
+  let slash : until 47 47 s ≡ length kind =
+        until-tokens 47 47 kind (47 ∷ subtype) refl refl (is_name-all kind one.0) ∙ omega in
+  let rest = drop-front kind (47 ∷ subtype) in
+  (subst IsName (sym (ap (λ n. take n s) slash ∙ take-front kind (47 ∷ subtype))) one,
+    ap (get_elem? s) slash ∙ middle kind subtype,
+    subst IsName (sym (ap (λ n. drop (n + 1) s) slash ∙ after kind subtype)) two)
+  where
+    middle : (kind subtype : List ℕ) → get_elem? (kind ++ (47 ∷ subtype)) (length kind) ≡ Some 47
+    middle [] subtype = refl
+    middle (c ∷ kind) subtype = middle kind subtype
+    after : (kind subtype : List ℕ) → drop (length kind + 1) (kind ++ (47 ∷ subtype)) ≡ subtype
+    after [] subtype = refl
+    after (c ∷ kind) subtype =
+      let next : length (c ∷ kind) + 1 ≡ suc (length kind + 1) = omega in
+      ap (λ n. drop n ((c ∷ kind) ++ (47 ∷ subtype))) next ∙ after kind subtype
+
+abbrev pub AreParts : Parts → Type 0
+AreParts (Err _) = ⊤
+AreParts (Ok it) = IsEssence it.0 × AreParameters it.1
+
+pub parsed-valid : (s : List ℕ) → AreParts (parsed s)
+parsed-valid s = from (trim_start (trim_end s))
+  where
+    subtyped : (kind given rest : List ℕ) (it : Option (List ℕ)) → IsName kind → name given ≡ it
+        → AreParts (with_subtype kind it rest)
+    subtyped kind given rest None _ _ = tt
+    subtyped kind given rest (Some subtype) one is =
+      (essence-valid kind subtype one (name-valid given subtype is), parameters-valid rest)
+    after : (given rest : List ℕ) (it : Option (List ℕ)) → name given ≡ it → AreParts (after_kind it rest)
+    after given rest None _ = tt
+    after given [] (Some kind) _ = tt
+    after given (_ ∷ rest) (Some kind) is =
+      let its = trim_end (take (until 59 59 rest) rest) in
+      subtyped kind its (skip rest) (name its) (name-valid given kind is) refl
+    from : (t : List ℕ) → AreParts (from_kind t)
+    from t = after (take (until 47 47 t) t) (drop (until 47 47 t) t) (name (take (until 47 47 t) t)) refl
+
+-- Changing parameters.
+
+pub has-set : (n : List ℕ) (found : List Pair) (at : ℕ) (p : Pair) (value : List ℕ) → get_elem? found at ≡ Some p
+    → has n (set found at (p.0, value)) ≡ has n found
+has-set n [] at p value is = absurd grind
+has-set n (q ∷ found) zero p value is = let it : q ≡ p = grind only is in rw it refl
+has-set n (q ∷ found) (suc at) p value is = ap (λ it. same q.0 n || it) (has-set n found at p value is)
+
+pub valid-set : (found : List Pair) (at : ℕ) (p : Pair) (value : List ℕ) → get_elem? found at ≡ Some p
+    → is_value value ≡ true → AreValid found → AreValid (set found at (p.0, value))
+valid-set [] at p value is _ _ = absurd grind
+valid-set (q ∷ found) zero p value is allowed valid =
+  let it : q ≡ p = grind only is in
+  let was : AreValid (p ∷ found) = subst (λ q. AreValid (q ∷ found)) it valid in
+  (was.0, allowed, was.2, was.3)
+valid-set (q ∷ found) (suc at) p value is allowed valid =
+  (valid.0, valid.1, has-set q.0 found at p value is ∙ valid.2, valid-set found at p value is allowed valid.3)
+
+abbrev pub without : ℕ → List Pair → List Pair
+without at found = take at found ++ drop (at + 1) found
+
+nothing-dropped : (n : ℕ) → drop {A = Pair} n [] ≡ []
+nothing-dropped zero = refl
+nothing-dropped (suc n) = refl
+
+without-next : (q : Pair) (at : ℕ) (found : List Pair) → without (suc at) (q ∷ found) ≡ q ∷ without at found
+without-next q at found =
+  let next : suc at + 1 ≡ suc (at + 1) = omega in
+  ap (λ n. take (suc at) (q ∷ found) ++ drop n (q ∷ found)) next
+
+has-without : (n : List ℕ) (at : ℕ) (found : List Pair) → has n found ≡ false → has n (without at found) ≡ false
+has-without n zero [] is = refl
+has-without n (suc at) [] is = ap (has n) (nothing-dropped (suc at + 1))
+has-without n zero (q ∷ found) is = grind only is
+has-without n (suc at) (q ∷ found) is =
+  let later : has n found ≡ false = grind only is in
+  let first : same q.0 n ≡ false = grind only is in
+  ap (has n) (without-next q at found) ∙ rw (first, has-without n at found later) refl
+
+pub valid-without : (at : ℕ) (found : List Pair) → AreValid found → AreValid (without at found)
+valid-without zero [] is = tt
+valid-without (suc at) [] is = subst AreValid (sym (nothing-dropped (suc at + 1))) tt
+valid-without zero (q ∷ found) is = is.3
+valid-without (suc at) (q ∷ found) is =
+  subst AreValid (sym (without-next q at found))
+    (is.0, is.1, has-without q.0 at found is.2, valid-without at found is.3)
+
+-- Reading what was written.
+
+abbrev pub Fresh : List Pair → List Pair → Type 0
+Fresh [] _ = ⊤
+Fresh (p ∷ rest) found = (has p.0 found ≡ false) × Fresh rest found
+
+fresh-append : (rest found : List Pair) (p : Pair) → Fresh rest found → has p.0 rest ≡ false → Fresh rest (found ++ (p ∷ []))
+fresh-append [] found p _ _ = tt
+fresh-append (q ∷ rest) found p is new =
+  let apart : same q.0 p.0 ≡ false = grind only new in
+  let later : has p.0 rest ≡ false = grind only new in
+  (has-append q.0 found (p ∷ []) ∙ rw (is.0, same-turned p.0 q.0, apart) refl, fresh-append rest found p is.1 later)
+
+fresh-none : (rest : List Pair) → Fresh rest []
+fresh-none [] = tt
+fresh-none (p ∷ rest) = (refl, fresh-none rest)
+
+written-stops : (rest : List Pair) → until 59 59 (written_parameters rest) ≡ 0
+written-stops [] = refl
+written-stops (_ ∷ _) = refl
+
+read-written : (n : ℕ) (rest found : List Pair) → length (written_parameters rest) ≤ n → AreValid rest → Fresh rest found
+    → length found + length rest ≤ 1000 → read n (written_parameters rest) found ≡ found ++ rest
+read-written zero [] found _ _ _ _ = sym (append-nil found)
+read-written (suc n) [] found _ _ _ _ = sym (append-nil found)
+read-written zero (p ∷ rest) found below _ _ _ = absurd (omega below)
+read-written (suc n) (p ∷ rest) found below valid new few =
+  let after = written_parameters rest in
+  let text = p.0 ++ (61 ∷ (written_value p.1 ++ after)) in
+  let one = parameter-written p after valid.0 valid.1 (written-stops rest) in
+  let short : length after ≤ n =
+        omega (below, length-append p.0 (61 ∷ (written_value p.1 ++ after)), length-append (written_value p.1) after) in
+  let room : ltb (length found) 1000 ≡ true = grind only few in
+  let added : add (Some p) found ≡ found ++ (p ∷ []) = rw (room, new.0) refl in
+  ap (λ it. read n it.1 (add it.0 found)) one
+  ∙ ap (read n after) added
+  ∙ read-written n rest (found ++ (p ∷ [])) short valid.3 (fresh-append rest found p new.1 valid.2)
+      (omega (few, length-append found (p ∷ [])))
+  ∙ append_assoc found (p ∷ []) rest
+
+pub parameters-written : (found : List Pair) → AreParameters found → parameters (written_parameters found) ≡ found
+parameters-written found is =
+  parameters-are (written_parameters found)
+  ∙ read-written (length (written_parameters found)) found [] omega is.1 (fresh-none found) (omega is.0)
+
+-- Nothing that is written ends in whitespace.
+
+value-ends : (v rest : List ℕ) → rest ≡ [] → trim_end (written_value v ++ rest) ≡ written_value v ++ rest
+value-ends v rest none = rw (none, append-nil (written_value v)) (by_test (is_name v) refl)
+  where
+    by_test : (test : Bool) → is_name v ≡ test
+        → trim_end (cond test v (34 ∷ (escaped v ++ (34 ∷ [])))) ≡ cond test v (34 ∷ (escaped v ++ (34 ∷ [])))
+    by_test true is = trim_end-tokens v (is_name-all v is)
+    by_test false _ = trim_end-kept (34 ∷ escaped v) 34 refl
+
+value-some : (v : List ℕ) → (c : ℕ) × (s : List ℕ) × (written_value v ≡ c ∷ s)
+value-some v = by_test (is_name v) refl
+  where
+    by_name : (v : List ℕ) → is_name v ≡ true → (c : ℕ) × (s : List ℕ) × (v ≡ c ∷ s)
+    by_name [] is = absurd grind
+    by_name (c ∷ s) _ = (c, s, refl)
+    by_test : (test : Bool) → is_name v ≡ test
+        → (c : ℕ) × (s : List ℕ) × (cond test v (34 ∷ (escaped v ++ (34 ∷ []))) ≡ c ∷ s)
+    by_test true is = by_name v is
+    by_test false _ = (34, escaped v ++ (34 ∷ []), refl)
+
+-- What does not lose its end keeps it behind any front.
+trim_end-behind : (front s : List ℕ) (c : ℕ) (rest : List ℕ) → s ≡ c ∷ rest → trim_end s ≡ s
+    → trim_end (front ++ s) ≡ front ++ s
+trim_end-behind front s c rest is ends =
+  subst (λ s. trim_end (front ++ s) ≡ front ++ s) (sym is)
+    (trim_end-front front c rest (subst (λ s. trim_end s ≡ s) is ends))
+
+written-ends : (found : List Pair) → trim_end (written_parameters found) ≡ written_parameters found
+written-ends [] = refl
+written-ends (p ∷ []) =
+  let some = value-some p.1 in
+  let same_text : written_value p.1 ++ [] ≡ some.0 ∷ some.1 = append-nil (written_value p.1) ∙ some.2 in
+  let from_equals : trim_end (61 ∷ (written_value p.1 ++ [])) ≡ 61 ∷ (written_value p.1 ++ []) =
+        trim_end-behind (61 ∷ []) (written_value p.1 ++ []) some.0 some.1 same_text (value-ends p.1 [] refl) in
+  trim_end-front (59 ∷ p.0) 61 (written_value p.1 ++ []) from_equals
+written-ends (p ∷ q ∷ found) =
+  let later = written-ends (q ∷ found) in
+  let after = q.0 ++ (61 ∷ (written_value q.1 ++ written_parameters found)) in
+  trim_end-front (59 ∷ p.0) 61 (written_value p.1 ++ (59 ∷ after))
+    (trim_end-front (61 ∷ written_value p.1) 59 after later)
+
+name-ends : (s : List ℕ) (found : List Pair) → is_name s ≡ true
+    → trim_end (s ++ written_parameters found) ≡ s ++ written_parameters found
+name-ends s [] is = rw (append-nil s) (trim_end-tokens s (is_name-all s is))
+name-ends s (p ∷ found) is =
+  trim_end-front s 59 (p.0 ++ (61 ∷ (written_value p.1 ++ written_parameters found))) (written-ends (p ∷ found))
+
+slashed-ends : (kind s : List ℕ) (found : List Pair) → is_name s ≡ true
+    → trim_end (kind ++ (47 ∷ (s ++ written_parameters found))) ≡ kind ++ (47 ∷ (s ++ written_parameters found))
+slashed-ends kind [] found is = absurd grind
+slashed-ends kind (c ∷ s) found is =
+  trim_end-front kind 47 ((c ∷ s) ++ written_parameters found) (ap (before_trimmed 47) (name-ends (c ∷ s) found is))
+
+kinds-written : (kind subtype : List ℕ) (found : List Pair) → IsName kind → IsName subtype → AreParameters found
+    → parsed ((kind ++ (47 ∷ subtype)) ++ written_parameters found) ≡ Ok (kind ++ (47 ∷ subtype), found)
+kinds-written kind subtype found one two valid =
+  let last = written_parameters found in
+  let inside = subtype ++ last in
+  let text = kind ++ (47 ∷ inside) in
+  let slash : until 47 47 text ≡ length kind =
+        until-tokens 47 47 kind (47 ∷ inside) refl refl (is_name-all kind one.0) ∙ omega in
+  let ends : until 59 59 inside ≡ length subtype =
+        until-tokens 59 59 subtype last refl refl (is_name-all subtype two.0) ∙ omega (written-stops found) in
+  let its : trim_end (take (until 59 59 inside) inside) ≡ subtype =
+        ap (λ n. trim_end (take n inside)) ends ∙ ap trim_end (take-front subtype last)
+        ∙ trim_end-tokens subtype (is_name-all subtype two.0) in
+  let past : skip inside ≡ last = ap (λ n. drop n inside) ends ∙ drop-front subtype last in
+  ap parsed (append_assoc kind (47 ∷ subtype) last)
+  ∙ ap (λ it. from_kind (trim_start it)) (slashed-ends kind subtype found two.0)
+  ∙ ap from_kind (trim_start-token kind (47 ∷ inside) one.0)
+  ∙ ap (λ n. after_kind (name (take n text)) (drop n text)) slash
+  ∙ ap (λ it. after_kind (name it) (drop (length kind) text)) (take-front kind (47 ∷ inside))
+  ∙ ap (after_kind (name kind)) (drop-front kind (47 ∷ inside))
+  ∙ ap (λ it. after_kind it (47 ∷ inside)) (name-itself kind one)
+  ∙ ap (λ it. with_subtype kind (name it) (skip inside)) its
+  ∙ ap (λ it. with_subtype kind it (skip inside)) (name-itself subtype two)
+  ∙ ap (λ it. Ok (kind ++ (47 ∷ subtype), parameters it)) past
+  ∙ ap (λ it. Ok (kind ++ (47 ∷ subtype), it)) (parameters-written found valid)
+
+cut : (s : List ℕ) (at c : ℕ) → get_elem? s at ≡ Some c → take at s ++ (c ∷ drop (at + 1) s) ≡ s
+cut [] at c is = absurd grind
+cut (d ∷ s) zero c is = let it : d ≡ c = grind only is in rw it refl
+cut (d ∷ s) (suc at) c is =
+  let next : suc at + 1 ≡ suc (at + 1) = omega in
+  ap (λ n. take (suc at) (d ∷ s) ++ (c ∷ drop n (d ∷ s))) next ∙ ap (λ it. d ∷ it) (cut s at c is)
+
+-- What is written of a MIME type reads back as its parts.
+pub parsed-written : (essence : List ℕ) (found : List Pair) → IsEssence essence → AreParameters found
+    → parsed (essence ++ written_parameters found) ≡ Ok (essence, found)
+parsed-written essence found is valid =
+  let at = until 47 47 essence in
+  subst (λ it. parsed (it ++ written_parameters found) ≡ Ok (it, found)) (cut essence at 47 is.1)
+    (kinds-written (take at essence) (drop (at + 1) essence) found is.0 is.2 valid)

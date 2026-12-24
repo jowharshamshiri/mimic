@@ -1,0 +1,113 @@
+// Copyright 2026 The mimic contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The bytes that the parts of a MIME type are made of, and how far a run of them goes.
+
+use std::string::String;
+
+/// Whether `byte` may stand in an HTTP token: an ASCII letter or digit, or one of ``!#$%&'*+-.^_`|~``.
+pub fn is_token(byte: u8) -> bool
+    ensures { result ≡ specs.is_token byte }
+{
+    byte.is_ascii_alphanumeric()
+        || byte == b'!'
+        || (byte >= b'#' && byte <= b'\'')
+        || byte == b'*'
+        || byte == b'+'
+        || byte == b'-'
+        || byte == b'.'
+        || (byte >= b'^' && byte <= b'`')
+        || byte == b'|'
+        || byte == b'~'
+}
+
+/// HTTP whitespace: a tab, a line feed, a carriage return or a space.
+pub(crate) fn is_space(byte: u8) -> bool
+    ensures { result ≡ specs.is_space byte }
+{
+    byte == b'\t' || byte == b'\n' || byte == b'\r' || byte == b' '
+}
+
+/// Whether all of `bytes` may stand in a parameter's value: the tab, and all from the space on but U+007F.
+pub(crate) fn is_value(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.is_value bytes.now }
+{
+    for &byte in bytes {
+        if !(byte == b'\t' || (byte >= b' ' && byte != 0x7f)) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether `bytes` is a token: not empty, and all token bytes.
+pub(crate) fn is_name(bytes: &[u8]) -> bool
+    ensures { result ≡ specs.is_name bytes.now }
+{
+    if bytes.len() == 0 {
+        return false;
+    }
+    for &byte in bytes {
+        if !is_token(byte) {
+            return false;
+        }
+    }
+    true
+}
+
+/// The token `bytes` in lowercase, or None if it is no token.
+pub(crate) fn lowercase(bytes: &[u8]) -> Option<String>
+    ensures { result ≡ specs.name bytes.now }
+{
+    if !is_name(bytes) {
+        return None;
+    }
+    let mut out = String::with_capacity(bytes.len());
+    for &byte in bytes {
+        out.push(byte.to_ascii_lowercase() as char);
+    }
+    Some(out)
+}
+
+/// How many bytes stand before the first `one` or `other`.
+pub(crate) fn until(bytes: &[u8], one: u8, other: u8) -> usize
+    ensures value { result ≡ specs.until one other bytes.now }
+    ensures within { result ≤ length bytes.now }
+{
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == one || bytes[at] == other {
+            return at;
+        }
+        at += 1;
+    }
+    at
+}
+
+/// `bytes` without the whitespace it starts with.
+pub(crate) fn trim_start(bytes: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.trim_start bytes.now }
+{
+    let mut at = 0;
+    while at < bytes.len() {
+        if !is_space(bytes[at]) {
+            return &bytes[at..];
+        }
+        at += 1;
+    }
+    &bytes[at..]
+}
+
+/// `bytes` without the whitespace it ends with.
+pub(crate) fn trim_end(bytes: &[u8]) -> &[u8]
+    ensures { result.now ≡ specs.trim_end bytes.now }
+{
+    let mut end = bytes.len();
+    while end > 0 {
+        if !is_space(bytes[end - 1]) {
+            return &bytes[..end];
+        }
+        end -= 1;
+    }
+    &bytes[..end]
+}

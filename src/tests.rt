@@ -1,0 +1,218 @@
+// Copyright 2026 The mimic contributors
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::{MAX_PARAMETERS, MimeError, MimeType, is_token};
+
+#[partial]
+fn read(text: &str) -> MimeType {
+    match MimeType::parse(text.as_bytes()) {
+        Ok(it) => it,
+        Err(_) => panic!(),
+    }
+}
+
+#[partial]
+fn written(text: &str) -> Vec<u8> {
+    read(text).to_bytes()
+}
+
+#[partial]
+fn refused(text: &[u8]) -> MimeError {
+    match MimeType::parse(text) {
+        Ok(_) => panic!(),
+        Err(error) => error,
+    }
+}
+
+/// `a/b` with `count` parameters: p0, p1 and so on, each of the value v.
+#[partial]
+fn many(count: usize) -> Vec<u8> {
+    let mut text = b"a/b".to_vec();
+    for i in 0..count {
+        text.extend_from_slice(b";p");
+        text.extend_from_slice(i.to_string().as_bytes());
+        text.extend_from_slice(b"=v");
+    }
+    text
+}
+
+#[partial]
+#[test]
+fn a_type_has_its_parts() {
+    let it = read(" TEXT/Html ; Charset=\"UTF-8\"; a=b ");
+    assert!(it.kind() == "text" && it.subtype() == "html" && it.essence() == "text/html");
+    assert!(it.parameter("charset") == Some(b"UTF-8") && it.parameter("CHARSET") == Some(b"UTF-8"));
+    assert!(it.parameter("b").is_none() && it.parameter("").is_none());
+    let mut all = it.parameters();
+    assert!(all.next() == Some(("charset", b"UTF-8")) && all.next() == Some(("a", b"b")) && all.next().is_none());
+}
+
+#[partial]
+#[test]
+fn tokens_are_letters_digits_and_fifteen_marks() {
+    let marks = b"!#$%&'*+-.^_`|~";
+    for byte in 0..=255u8 {
+        assert!(is_token(byte) == (byte.is_ascii_alphanumeric() || marks.contains(&byte)));
+    }
+}
+
+#[partial]
+#[test]
+fn a_wrong_type_or_subtype_is_an_error() {
+    for text in [b"".as_slice(), b" ", b"/", b"/html", b"te xt/html", b"text /html", b"\"text\"/html", b"\xff/x", b";a=b"] {
+        assert!(refused(text) == MimeError::InvalidType);
+    }
+    for text in [b"text".as_slice(), b"text/", b"text/ ", b"text/;a=b", b"text/ html", b"text/ht ml", b"a/b/c", b"text/html,a/b"] {
+        assert!(refused(text) == MimeError::InvalidSubtype);
+    }
+}
+
+#[partial]
+#[test]
+fn whitespace_is_trimmed_where_the_standard_says() {
+    assert!(written("\t\n\r text/html\t\n\r ;\t\n\r a=b\t\n\r ;c=d \t\n\r") == b"text/html;a=b;c=d");
+    assert!(written("a/b;c= d") == b"a/b;c=\" d\"");
+    assert!(written("a/b;c =d;e=f") == b"a/b;e=f");
+    assert!(refused(b"\x0ca/b") == MimeError::InvalidType && refused(b"a/b\x0b") == MimeError::InvalidSubtype);
+}
+
+#[partial]
+#[test]
+fn a_wrong_parameter_is_skipped() {
+    for text in ["a/b;", "a/b;;", "a/b;c", "a/b;c;", "a/b;c=", "a/b;c= ;", "a/b;=d", "a/b;c(=d", "a/b;c=\x7f", "a/b;c=\"\x01\"", "a/b;=\"d\""] {
+        assert!(written(text) == b"a/b");
+        let more = [text, ";e=f"].concat();
+        assert!(written(more.as_str()) == b"a/b;e=f");
+    }
+}
+
+#[partial]
+#[test]
+fn of_a_repeated_name_the_first_counts() {
+    assert!(written("a/b;c=1;d=2;C=3;c=\"4\"") == b"a/b;c=1;d=2");
+    assert!(written("a/b;c=;c=2") == b"a/b;c=2");
+}
+
+#[partial]
+#[test]
+fn quoted_values_lose_their_quotes_and_escapes() {
+    assert!(read("a/b;c=\"d;e=\\\"f\\\\\\g\"").parameter("c") == Some(b"d;e=\"f\\g"));
+    assert!(read("a/b;c=\"\"").parameter("c") == Some(b""));
+    assert!(read("a/b;c=\"d").parameter("c") == Some(b"d"));
+    assert!(read("a/b;c=\"d\\").parameter("c") == Some(b"d\\"));
+    assert!(written("a/b;c=\"d\"ef=x;f=g") == b"a/b;c=d;f=g");
+}
+
+#[partial]
+#[test]
+fn values_are_written_in_quotes_if_they_need_them() {
+    let mut it = read("a/b");
+    for (value, text) in [
+        (b"token".as_slice(), b"a/b;c=token".as_slice()),
+        (b"", b"a/b;c=\"\""),
+        (b"x y\t;=", b"a/b;c=\"x y\t;=\""),
+        (b"\"\\", b"a/b;c=\"\\\"\\\\\""),
+        (b"\x80\xff", b"a/b;c=\"\x80\xff\""),
+    ] {
+        assert!(it.set_parameter("c", value).is_ok());
+        assert!(it.to_bytes() == text);
+        assert!(MimeType::parse(text) == Ok(it.clone()));
+    }
+}
+
+#[partial]
+#[test]
+fn a_type_is_made_of_two_tokens() {
+    match MimeType::new("Text", "HTML") {
+        Ok(it) => assert!(it == read("text/html") && it.to_bytes() == b"text/html"),
+        Err(_) => panic!(),
+    }
+    assert!(MimeType::new("", "html") == Err(MimeError::InvalidType) && MimeType::new("a/b", "c") == Err(MimeError::InvalidType));
+    assert!(MimeType::new("text", "") == Err(MimeError::InvalidSubtype) && MimeType::new("a", "b;c") == Err(MimeError::InvalidSubtype));
+}
+
+#[partial]
+#[test]
+fn a_parameter_is_set_where_it_stands_or_at_the_end() {
+    let mut it = read("a/b;c=1;d=2");
+    assert!(it.set_parameter("C", b"3").is_ok() && it.set_parameter("E", b"4").is_ok());
+    assert!(it.to_bytes() == b"a/b;c=3;d=2;e=4");
+    assert!(it != read("a/b;d=2;c=3;e=4") && it == read("a/b;c=3;d=2;e=4"));
+}
+
+#[partial]
+#[test]
+fn a_wrong_parameter_is_not_set() {
+    let mut it = read("a/b;c=1");
+    for name in ["", " c", "c=", "\u{e9}"] {
+        assert!(it.set_parameter(name, b"2") == Err(MimeError::InvalidParameterName));
+    }
+    for value in [b"\n".as_slice(), b"\0", b"a\x7f", b"\x1f"] {
+        assert!(it.set_parameter("c", value) == Err(MimeError::InvalidParameterValue));
+    }
+    assert!(it.to_bytes() == b"a/b;c=1");
+}
+
+#[partial]
+#[test]
+fn a_parameter_is_removed() {
+    let mut it = read("a/b;c=1;d=2;e=3");
+    it.remove_parameter("D");
+    it.remove_parameter("d");
+    it.remove_parameter("(");
+    assert!(it.to_bytes() == b"a/b;c=1;e=3" && it.parameter("d").is_none() && it.parameter("e") == Some(b"3"));
+}
+
+#[partial]
+#[test]
+fn there_are_a_thousand_parameters_at_most() {
+    assert!(MAX_PARAMETERS == 1000);
+    let Ok(mut it) = MimeType::parse(&many(1001)) else { panic!() };
+    assert!(it.to_bytes() == many(1000));
+    // One that is there can still be changed, and one more has no room until another is gone.
+    assert!(it.set_parameter("P999", b"w").is_ok() && it.parameter("p999") == Some(b"w"));
+    assert!(it.set_parameter("q", b"w") == Err(MimeError::TooManyParameters) && it.parameter("q").is_none());
+    it.remove_parameter("p0");
+    assert!(it.set_parameter("q", b"w").is_ok());
+    let mut count: usize = 0;
+    for _ in it.parameters() {
+        count = count.saturating_add(1);
+    }
+    assert!(count == 1000);
+}
+
+#[partial]
+#[test]
+fn groups_go_by_the_essence() {
+    for text in ["application/json", "text/json", "a/b+json", "A/+JSON;c=d"] {
+        assert!(read(text).is_json() && !read(text).is_xml());
+    }
+    for text in ["application/xml", "text/xml", "image/svg+xml"] {
+        assert!(read(text).is_xml() && !read(text).is_json() && !read(text).is_html());
+    }
+    assert!(read("text/HTML;a=b").is_html() && !read("text/htm").is_html() && !read("application/html").is_html());
+    for text in ["text/JavaScript;a=b", "application/x-javascript", "text/livescript", "application/ecmascript"] {
+        assert!(read(text).is_javascript());
+    }
+    for text in ["text/javascript1.6", "text/plain", "a/json", "a/xml", "a+json/b", "a+xml/b", "text/x-json"] {
+        let it = read(text);
+        assert!(!it.is_javascript() && !it.is_json() && !it.is_xml() && !it.is_html());
+    }
+}
+
+#[partial]
+#[test]
+fn errors_can_be_printed() {
+    let all = [
+        MimeError::InvalidType,
+        MimeError::InvalidSubtype,
+        MimeError::InvalidParameterName,
+        MimeError::InvalidParameterValue,
+        MimeError::TooManyParameters,
+    ];
+    for i in 0..all.len() {
+        for j in 0..i {
+            assert!(all[i].to_string() != all[j].to_string() && all[i] != all[j]);
+        }
+    }
+}
