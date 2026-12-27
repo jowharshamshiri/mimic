@@ -1,7 +1,7 @@
 # Conformance
 
 `run.sh` runs mimic on the MIME types of web-platform-tests and fails if one gives another result. It needs an installed Rattle
-toolchain 0.3.58.
+toolchain 0.27.376.
 
 | File | Cases | What is compared |
 |---|---|---|

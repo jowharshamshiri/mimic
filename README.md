@@ -110,7 +110,7 @@ the same essence and the same parameters in the same order.
 
 ## What is proved
 
-`rack build` checks these claims, with Rattle toolchain 0.3.58.
+`rack build` checks these claims, with Rattle toolchain 0.27.376.
 
 | | Claim |
 |---|---|

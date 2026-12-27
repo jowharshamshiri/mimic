@@ -3,9 +3,9 @@
 
 module(name = "can.mimic")
 
-bazel_dep(name = "rattle", version = "0.3.58")
+bazel_dep(name = "rattle", version = "0.27.376")
 local_path_override(
     module_name = "rattle",
     path = ".rack/toolchain/rattle",
 )
-# rack-generated sha256:5922c459daf0274496ed75be7f1c255789fb3b2da56d076dd33952d2edb9d46a
+# rack-generated sha256:5e0a1d13b65e06b1a01206173773c82adc8bba9c4625f280b3bca70cb835f148

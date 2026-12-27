@@ -7,7 +7,7 @@
 //! Every function but `MimeError`'s `Display` ends, never panics and stays in bounds, whatever it is given. What
 //! `MimeType::to_bytes` writes, `MimeType::parse` reads back as an equal value.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![total]
 
 mod error;
